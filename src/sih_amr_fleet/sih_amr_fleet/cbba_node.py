@@ -25,7 +25,10 @@ from .common import (
     now_seconds,
     stamp_seconds,
 )
-from .eta_bid_prefetch import BidEtaCache, FREEZE_TOPIC, REQUEST_TOPIC, encode, response_topic, task_identity
+from .eta_bid_prefetch import (
+    BidEtaCache, FREEZE_TOPIC, PREFETCH_LEAD_S, REQUEST_TOPIC,
+    auction_width, encode, forecast_window, response_topic, task_identity,
+)
 from .map_geometry import map_geometry_from_data
 
 UNAVAILABLE_BID = 1.0e9
@@ -135,6 +138,7 @@ class CbbaNode(Node):
             self.eta_bid_cache = BidEtaCache(self.robot_id, self.session_id)
             self.eta_bid_pose_stamp = None
             self.eta_bid_generation = 0
+            self.eta_dwell = {}
             self.eta_request_pub = self.create_publisher(String, REQUEST_TOPIC, PROTOCOL_QOS)
             self.eta_freeze_pub = self.create_publisher(String, FREEZE_TOPIC, PROTOCOL_QOS)
             self.create_subscription(String, response_topic(self.robot_id), self.on_eta_bid_forecast, PROTOCOL_QOS)
@@ -185,21 +189,28 @@ class CbbaNode(Node):
         if self.pose is None:
             return
         now = now_seconds(self)
-        idle_count = sum(self.busy_robots.get(rid) is None for rid in self.expected_robot_ids)
-        width = max(1, min(len(self.expected_robot_ids), idle_count * 2))
-        # Refresh active candidates and the next queued task before it can
-        # slide into the window. Retain at most one slot while this robot is busy.
-        limit = 1 if self.robot_id in self.busy_robots else width + 1
+        finishing = {
+            rid for rid, (task_id, end, valid_until) in self.eta_dwell.items()
+            if valid_until >= now and 0 <= end - now <= PREFETCH_LEAD_S
+            and self.busy_robots.get(rid, (None,))[0] == task_id and rid in self.expected_robot_ids
+        }
+        active_width, projected_width = forecast_window(
+            self.robot_id, self.expected_robot_ids, self.busy_robots, finishing,
+        )
+        if projected_width == 0:
+            self.eta_bid_cache.prune(set(), now)
+            return
+        unassigned = [task for task in self.unassigned_tasks() if stamp_seconds(task.expires_at) >= now]
         candidates = [
-            task for task in self.unassigned_tasks()[:limit]
-            if stamp_seconds(task.expires_at) >= now
-            and self.own_bids.get(task.task_id, (BUSY_BID_FLOOR, 0))[0] >= BUSY_BID_FLOOR
+            (rank, task) for rank, task in enumerate(unassigned[:projected_width])
+            if self.own_bids.get(task.task_id, (BUSY_BID_FLOOR, 0))[0] >= BUSY_BID_FLOOR
         ]
-        self.eta_bid_cache.prune({task_identity(task) for task in candidates})
-        for task in candidates:
+        self.eta_bid_cache.prune({task_identity(task) for _, task in candidates}, now)
+        for rank, task in candidates:
             request = self.eta_bid_cache.request(
                 task_identity(task), task.task_id, (self.pose.x, self.pose.y), self.eta_bid_pose_stamp,
                 (task.pickup.x, task.pickup.y), (task.dropoff.x, task.dropoff.y), now,
+                urgent=rank < active_width,
             )
             if request is not None:
                 self.publish_eta_event(self.eta_request_pub, request)
@@ -375,6 +386,9 @@ class CbbaNode(Node):
             self._reported_execution_conflicts = {
                 pair for pair in self._reported_execution_conflicts if pair[0] != msg.task_id
             }
+            if self.eta_bid_cache is not None:
+                self.eta_dwell.pop(owner, None)
+                self.prefetch_eta_bids()
             return
 
         if msg.phase not in (
@@ -400,6 +414,15 @@ class CbbaNode(Node):
         self.executing_tasks[msg.task_id] = (msg.owner_robot_id, now)
         self.execution_confirmed_tasks.add(msg.task_id)
         self.busy_robots[msg.owner_robot_id] = (msg.task_id, valid_until)
+        if self.eta_bid_cache is not None:
+            if (msg.phase == TaskExecutionStatus.DROPOFF_WAIT
+                    and stamp_seconds(msg.fleet_header.valid_until) >= now):
+                end = stamp_seconds(msg.fleet_header.sent_at) + msg.wait_time_remaining_s
+                self.eta_dwell[msg.owner_robot_id] = (msg.task_id, end, valid_until)
+                if 0 <= end - now <= PREFETCH_LEAD_S:
+                    self.prefetch_eta_bids()
+            else:
+                self.eta_dwell.pop(msg.owner_robot_id, None)
         self.committed_claims.setdefault(
             msg.task_id, (msg.owner_robot_id, getattr(msg, 'owner_session_id', ''), UNAVAILABLE_BID, getattr(msg, 'assignment_epoch', 1)))
         # Purge any unconfirmed phantom commitments for this owner on other tasks
@@ -604,7 +627,7 @@ class CbbaNode(Node):
         unassigned = self.unassigned_tasks()
         active_claim_task_id = unassigned[0].task_id if unassigned else None
         idle_count = len([rid for rid in self.expected_robot_ids if self.busy_robots.get(rid) is None])
-        auction_count = max(1, min(len(self.expected_robot_ids), idle_count * 2))
+        auction_count = auction_width(len(self.expected_robot_ids), idle_count)
         active_auction_tasks = executing + unassigned[:auction_count]
 
         for task in active_auction_tasks:

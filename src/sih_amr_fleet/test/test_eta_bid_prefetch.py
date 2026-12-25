@@ -3,7 +3,7 @@
 from concurrent.futures import Future
 from types import SimpleNamespace
 
-from sih_amr_fleet.eta_bid_prefetch import BidEtaCache, BidForecastQueue
+from sih_amr_fleet.eta_bid_prefetch import BidEtaCache, BidForecastQueue, forecast_window
 
 
 def request(cache, at, key='task:20:0'):
@@ -70,10 +70,11 @@ def test_failed_refresh_keeps_the_previous_fresh_model_result():
     first = request(cache, 20.)
     cache.receive({**first, 'prediction_status': 'model', 'model_version': 'final_v1',
                    'feature_version': 'final_v1_bid_live_proxy_2', 'predicted_travel_time_s': 80.}, 20.1)
-    refresh = request(cache, 20.6)
+    assert request(cache, 20.6) is None
+    refresh = request(cache, 20.8)
     cache.receive({**refresh, 'prediction_status': 'unavailable',
-                   'prediction_reason': 'model_queue_full'}, 20.7)
-    assert cache.freeze(first['candidate_key'], 'task', 20.8, 25., True, 1)['eta_ready']
+                   'prediction_reason': 'model_queue_full'}, 20.9)
+    assert cache.freeze(first['candidate_key'], 'task', 20.95, 25., True, 1)['eta_ready']
     assert not cache.freeze(first['candidate_key'], 'task', 21.1, 25., True, 2)['eta_ready']
 
 
@@ -85,3 +86,110 @@ def test_malformed_model_is_ignored_before_bid_callback():
     outcome = cache.freeze(first['candidate_key'], 'task', 20.2, 25., True, 1)
     assert not outcome['eta_ready']
     assert outcome['bid_score'] == 25.
+
+
+def test_busy_robot_only_prefetches_when_its_final_dwell_is_near_done():
+    robots = {'robot_1', 'robot_2', 'robot_3', 'robot_4'}
+    busy = {'robot_1', 'robot_2', 'robot_3'}
+    assert forecast_window('robot_1', robots, busy, set()) == (0, 0)
+    assert forecast_window('robot_4', robots, busy, set()) == (2, 2)
+    assert forecast_window('robot_1', robots, busy, {'robot_1'}) == (0, 4)
+    assert forecast_window('robot_4', robots, busy, {'robot_1'}) == (2, 4)
+
+
+def test_short_window_exit_preserves_a_recent_request_and_result():
+    cache = BidEtaCache('robot_1', 'session')
+    first = request(cache, 20.)
+    cache.prune(set(), 20.2)
+    cache.receive({**first, 'prediction_status': 'model', 'model_version': 'final_v1',
+                   'feature_version': 'final_v1_bid_live_proxy_2', 'predicted_travel_time_s': 80.}, 20.3)
+    assert cache.freeze(first['candidate_key'], 'task', 20.4, 25., True, 1)['eta_ready']
+    cache.prune(set(), 21.1)
+    assert cache.freeze(first['candidate_key'], 'task', 21.2, 25., True, 2)['eta_reason'] == 'request_not_sent'
+
+
+def test_exact_vector_reuse_has_fresh_snapshot_and_no_inference_latency():
+    clock = [20.]
+    futures, records = [], []
+    def submit(_predict, _features):
+        future = Future()
+        futures.append(future)
+        return future
+    observer = SimpleNamespace(worker=SimpleNamespace(predict=None), executor=SimpleNamespace(submit=submit))
+    cache = BidEtaCache('robot_1', 'session')
+    worker = BidForecastQueue(observer, records.append,
+                              lambda _robot, value: cache.receive(value, clock[0]),
+                              lambda: clock[0], ['robot_1'])
+    worker.request(request(cache, 20.))
+    futures[0].set_result(dict(model_version='final_v1', predicted_travel_time_s=100., inference_wall_ms=5.))
+    worker.drain()
+    clock[0] = 21.2
+    worker.request(request(cache, 21.2))
+    assert len(futures) == 1
+    assert records[-1]['forecast_origin'] == 'exact_cache'
+    assert records[-1]['snapshot_sim_s'] == 21.2
+    assert 'inference_wall_ms' not in records[-1]
+    assert cache.freeze('task:20:0', 'task', 21.3, 25., True, 1)['eta_ready']
+
+
+def test_queue_coalesces_waiting_candidates_and_prefers_urgent_work():
+    clock = [20.]
+    futures, records = [], []
+    def submit(_predict, _features):
+        future = Future()
+        futures.append(future)
+        return future
+    observer = SimpleNamespace(worker=SimpleNamespace(predict=None), executor=SimpleNamespace(submit=submit))
+    cache = BidEtaCache('robot_1', 'session')
+    worker = BidForecastQueue(observer, records.append, lambda *_: None,
+                              lambda: clock[0], ['robot_1'])
+    worker.request(request(cache, 20., 'running'))
+    worker.request(request(cache, 20., 'speculative'))
+    worker.request({**request(cache, 20., 'urgent'), 'urgent': True, 'pose': (0., 4.)})
+    clock[0] = 20.5
+    newest = {**request(cache, 20.5, 'urgent'), 'urgent': True, 'pose': (0., 5.)}
+    worker.request(newest)
+    assert len(futures) == 1
+    futures[0].set_result(dict(model_version='final_v1', predicted_travel_time_s=100.))
+    worker.drain()
+    active = next(iter(worker.pending.values()))[0]
+    assert active['request_seq'] == newest['request_seq']
+    assert active['coalesced_requests'] == 1
+    # The speculative request had the exact same inputs as the first result.
+    assert next(e for e in records if e['candidate_key'] == 'speculative')['forecast_origin'] == 'exact_cache'
+
+
+def test_saturated_queue_keeps_urgent_over_speculative(monkeypatch):
+    monkeypatch.setattr('sih_amr_fleet.eta_bid_prefetch.MAX_PENDING', 1)
+    futures, records = [], []
+    def submit(_predict, _features):
+        future = Future()
+        futures.append(future)
+        return future
+    observer = SimpleNamespace(worker=SimpleNamespace(predict=None), executor=SimpleNamespace(submit=submit))
+    cache = BidEtaCache('robot_1', 'session')
+    worker = BidForecastQueue(observer, records.append, lambda *_: None, lambda: 20., ['robot_1'])
+    worker.request(request(cache, 20., 'running'))
+    worker.request(request(cache, 20., 'speculative'))
+    worker.request({**request(cache, 20., 'urgent'), 'urgent': True})
+    assert [r['candidate_key'] for r in worker.waiting.values()] == ['urgent']
+    assert records[-1]['prediction_reason'] == 'queued_request_displaced_by_urgent'
+
+
+def test_expired_waiting_candidate_never_reaches_model():
+    clock = [20.]
+    futures, records = [], []
+    def submit(_predict, _features):
+        future = Future()
+        futures.append(future)
+        return future
+    observer = SimpleNamespace(worker=SimpleNamespace(predict=None), executor=SimpleNamespace(submit=submit))
+    cache = BidEtaCache('robot_1', 'session')
+    worker = BidForecastQueue(observer, records.append, lambda *_: None, lambda: clock[0], ['robot_1'])
+    worker.request(request(cache, 20., 'running'))
+    worker.request(request(cache, 20., 'waiting'))
+    clock[0] = 21.2
+    worker.drain()
+    assert len(futures) == 1
+    assert records[-1]['candidate_key'] == 'waiting'
+    assert records[-1]['prediction_reason'] == 'expired_before_inference'

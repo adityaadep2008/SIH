@@ -13,6 +13,7 @@ Runs sequential work-cycle benchmarks on Desktop (Ryzen 5 5600X + RTX 3070):
 """
 
 import argparse
+from collections import Counter
 import datetime
 import json
 import os
@@ -463,6 +464,8 @@ class DesktopCycleRun:
         telemetry_fd = None
         last_ticker_s = -1
         eta_finish_deadline = None
+        eta_forecast_origins = Counter()
+        eta_coalesced_requests = 0
         first_sim_s = None
         
         try:
@@ -516,6 +519,9 @@ class DesktopCycleRun:
                                 if rec.get("event_type") == "eta_bid_freeze" and rec.get("competitive"):
                                     self.eta_shadow_compared += 1
                                     self.eta_shadow_before_bid += bool(rec.get("eta_ready"))
+                                if rec.get("event_type") == "eta_bid_forecast":
+                                    eta_forecast_origins[rec.get("forecast_origin", "unknown")] += 1
+                                    eta_coalesced_requests += rec.get("coalesced_requests", 0)
                                 sim_t = float(rec.get("logged_at", 0.0))
                                 if sim_t > 0.0:
                                     if first_sim_s is None:
@@ -594,6 +600,9 @@ class DesktopCycleRun:
         if env["SIH_ETA_ENABLED"] == "true" and env["SIH_ETA_BID_SHADOW"] == "true":
             print(f" ETA fresh at competitive bid freeze: "
                   f"{self.eta_shadow_before_bid}/{self.eta_shadow_compared} decisions")
+            print(f" ETA bid forecast work: {eta_forecast_origins['inference']} model calls, "
+                  f"{eta_forecast_origins['exact_cache']} exact cache hits, "
+                  f"{eta_coalesced_requests} superseded requests")
         return self.status == "PASSED"
 
 
