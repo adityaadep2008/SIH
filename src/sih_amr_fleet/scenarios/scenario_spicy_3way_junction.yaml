@@ -1,0 +1,32 @@
+# Scenario 3: 3-Way Narrow Junction Mutex Contention
+# Three AMRs start inside their respective aisles and contest for
+# single-robot narrow junction NJ-MC (x in [-0.5, 0.5], y in [-6.5, 6.5]).
+# Ricart-Agrawala Corridor Mutex guarantees sequential, zero-collision throughput.
+
+tasks:
+  - id: junction_cross_east_r1
+    at_s: 2.0
+    pickup: [-2.54, 0.0]
+    dropoff: [3.5, 0.0]
+    priority: 95
+    ttl_s: 180.0
+    pickup_wait_s: 0.01
+    dropoff_wait_s: 0.01
+
+  - id: junction_cross_west_r2
+    at_s: 2.0
+    pickup: [2.54, 0.0]
+    dropoff: [-3.5, 0.0]
+    priority: 95
+    ttl_s: 180.0
+    pickup_wait_s: 0.01
+    dropoff_wait_s: 0.01
+
+  - id: junction_cross_south_r3
+    at_s: 2.0
+    pickup: [0.0, 4.07]
+    dropoff: [0.0, -6.0]
+    priority: 95
+    ttl_s: 180.0
+    pickup_wait_s: 0.01
+    dropoff_wait_s: 0.01

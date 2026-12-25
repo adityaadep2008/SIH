@@ -14,6 +14,8 @@ from sih_amr_fleet.algorithms import (
     local_point_to_grid_cell, recovery_yield_priority, reverse_recovery_allowed,
     sensor_point_to_base, static_grid_path_distance, whca_star,
     conflict_resolvability_index, detect_space_time_conflicts,
+    circle_intersects_obb, circle_intersects_circle, quaternion_to_planar_yaw,
+    project_directional_blockage_cell,
 )
 from sih_amr_fleet.map_geometry import map_geometry_from_data
 from sih_amr_fleet.warehouse_tasks import Lane, aisle_points, narrow_lanes
@@ -620,7 +622,7 @@ def test_blockage_detector_excludes_shared_static_occupancy():
     assert 'self.expected_cells = expand_grid_cells' in detector
     assert 'filter_unexpected_blockages' in detector
     assert "RobotState, '/fleet/robot_state', self.on_fleet_state" in detector
-    assert "'blockage_observation_ttl_s', 0.75" in detector
+    assert "'blockage_observation_ttl_s', 2.5" in detector
 
 
 def test_corridor_exit_clears_stale_route_arm():
@@ -1759,6 +1761,231 @@ def test_co_whca_avoidance_velocity_asymmetric_priority_reciprocity():
     # 2. When self is subordinate (priority=50 < peer=100), self yields fully (yield_factor=1.0)
     vx_sub, _ = avoidance_velocity(preferred, self_xy, peers, radius=0.35, horizon=2.0, max_speed=1.0, self_priority=50)
     assert vx_sub < 0.2, "Subordinate AMR must yield to oncoming priority peer"
+
+
+def test_circle_intersects_obb_axis_aligned():
+    # Box centered at (2.0, 3.0), length=2.0 (half=1.0), width=1.0 (half=0.5), yaw=0.0
+    # X bounds: [1.0, 3.0], Y bounds: [2.5, 3.5]
+    bx, by, byaw, hl, hw = 2.0, 3.0, 0.0, 1.0, 0.5
+    r = 0.2
+
+    # Point clearly inside
+    assert circle_intersects_obb(2.0, 3.0, r, bx, by, byaw, hl, hw)
+
+    # Point clearly outside to the right (x=3.5, dist to box=0.5 > r=0.2)
+    assert not circle_intersects_obb(3.5, 3.0, r, bx, by, byaw, hl, hw)
+
+    # Point intersecting right edge (x=3.1, dist=0.1 < r=0.2)
+    assert circle_intersects_obb(3.1, 3.0, r, bx, by, byaw, hl, hw)
+
+    # Point intersecting corner (3.0 + 0.1, 3.5 + 0.1) -> dist = hypot(0.1, 0.1) = 0.1414 < 0.2
+    assert circle_intersects_obb(3.1, 3.6, r, bx, by, byaw, hl, hw)
+
+    # Point missing corner (3.0 + 0.2, 3.5 + 0.2) -> dist = hypot(0.2, 0.2) = 0.2828 > 0.2
+    assert not circle_intersects_obb(3.2, 3.7, r, bx, by, byaw, hl, hw)
+
+
+def test_circle_intersects_obb_rotated():
+    # Box centered at (0.0, 0.0), half_len=1.0, half_wid=0.5, yaw = pi/2 (90 deg rotation)
+    # When rotated 90 deg, local X aligns with world +Y, local Y aligns with world -X
+    # So in world coords, X span is [-0.5, 0.5] and Y span is [-1.0, 1.0]
+    bx, by, byaw, hl, hw = 0.0, 0.0, math.pi / 2.0, 1.0, 0.5
+    r = 0.17
+
+    # Center is inside
+    assert circle_intersects_obb(0.0, 0.0, r, bx, by, byaw, hl, hw)
+
+    # Near world top (y=1.10, dist=0.10 < 0.17)
+    assert circle_intersects_obb(0.0, 1.10, r, bx, by, byaw, hl, hw)
+
+    # Far world top (y=1.30, dist=0.30 > 0.17)
+    assert not circle_intersects_obb(0.0, 1.30, r, bx, by, byaw, hl, hw)
+
+    # Near world side (x=0.60, dist=0.10 < 0.17)
+    assert circle_intersects_obb(0.60, 0.0, r, bx, by, byaw, hl, hw)
+
+    # Far world side (x=0.80, dist=0.30 > 0.17)
+    assert not circle_intersects_obb(0.80, 0.0, r, bx, by, byaw, hl, hw)
+
+
+def test_circle_intersects_circle():
+    # Circle 1 at (0, 0) r=0.17, Circle 2 at (0.5, 0) r=0.30 -> dist=0.50 > 0.47 (no overlap)
+    assert not circle_intersects_circle(0.0, 0.0, 0.17, 0.50, 0.0, 0.30)
+    # Circle 2 at (0.40, 0) -> dist=0.40 < 0.47 (overlap)
+    assert circle_intersects_circle(0.0, 0.0, 0.17, 0.40, 0.0, 0.30)
+
+
+def test_quaternion_to_planar_yaw():
+    # Yaw = 0 (identity: x=0, y=0, z=0, w=1)
+    assert abs(quaternion_to_planar_yaw(0.0, 0.0, 0.0, 1.0)) < 1e-6
+
+    # Yaw = pi/2 (z = sin(pi/4) = 0.7071068, w = cos(pi/4) = 0.7071068)
+    half_angle = math.pi / 4.0
+    z = math.sin(half_angle)
+    w = math.cos(half_angle)
+    assert abs(quaternion_to_planar_yaw(0.0, 0.0, z, w) - (math.pi / 2.0)) < 1e-5
+
+    # Yaw = -pi/2
+    assert abs(quaternion_to_planar_yaw(0.0, 0.0, -z, w) - (-math.pi / 2.0)) < 1e-5
+
+
+def test_unexpected_blockage_filter_preserves_obstacle_in_front_of_sensing_amr():
+    # Sensing AMR is at (42, 79). Obstacle returns are at (43, 79) (0.5m ahead).
+    # Peer AMR is far away at (10, 10).
+    expected_cells = set()
+    active_cells = {(43, 79)}
+
+    # When self is excluded from robot_cells (passing peer_cells only),
+    # the obstacle directly in front of the AMR is retained.
+    peer_cells = {(10, 10)}
+    filtered_peer_only = filter_unexpected_blockages(
+        active_cells, expected_cells, peer_cells, width=90, height=120,
+        boundary_clearance_cells=1, robot_clearance_cells=2
+    )
+    assert (43, 79) in filtered_peer_only, "Obstacle in front of sensing robot must be retained"
+
+    # If self were included in robot_cells, the 2-cell envelope would have erroneously discarded it
+    self_and_peers = {(42, 79), (10, 10)}
+    filtered_with_self = filter_unexpected_blockages(
+        active_cells, expected_cells, self_and_peers, width=90, height=120,
+        boundary_clearance_cells=1, robot_clearance_cells=2
+    )
+    assert (43, 79) not in filtered_with_self, "Self-inclusion masks front obstacles within 2 cells"
+
+
+def test_dynamic_blockage_nearfield_clearance_preserves_adjacent_obstacle():
+    # Robot is at (42, 79), dynamic obstacle return is at (43, 79)
+    blocked = {(42, 79), (43, 79), (44, 79)}
+    start = (42, 79)
+    goal = (50, 79)
+
+    # clearance_cells=0 only clears the exact start/goal cell, preserving the adjacent obstacle
+    cleared_zero = clear_nearfield_blockages(
+        blocked, start, goal, clear_goal=True, clearance_cells=0
+    )
+    assert start not in cleared_zero, "Start cell must be cleared"
+    assert (43, 79) in cleared_zero, "Adjacent obstacle cell must remain blocked"
+    assert (44, 79) in cleared_zero, "Downstream obstacle cell must remain blocked"
+
+    # clearance_cells=1 clears all 8 neighbors of start, which erroneously erases the obstacle
+    cleared_one = clear_nearfield_blockages(
+        blocked, start, goal, clear_goal=True, clearance_cells=1
+    )
+    assert (43, 79) not in cleared_one, "clearance_cells=1 erroneously erases adjacent obstacle"
+
+
+def test_obstacle_face_and_robot_centre_same_cell_outward_projection():
+    # Robot at (-7.992, -14.526, 1.587) (facing North, cell (29, 31))
+    # Pallet front face at local (0.17, 0.0) lands in same grid cell (29, 31)
+    map_origin = (-22.5, -30.0)
+    resolution = 0.5
+    robot_pose = (-7.992, -14.526, 1.587)
+    self_cell = (29, 31)
+
+    projected = project_directional_blockage_cell(
+        robot_pose, (0.17, 0.0), map_origin, resolution
+    )
+    # 1. Projected cell must be in front (North, y=32), into the obstacle
+    assert projected == (29, 32), f"Expected outward cell (29, 32), got {projected}"
+    # 2. Self-cell must NOT be occupied
+    assert projected != self_cell, "Self cell must not be returned"
+    # 3. Rear escape cell (29, 30) must NOT be blocked
+    assert projected != (29, 30), "Rear escape cell must not be blocked"
+
+
+def test_forward_obstacle_allows_safe_backwards_whca_escape():
+    # Corridor along x=29, bounded by static walls along x=28 and x=30 from y=29 to y=35
+    # Cross-aisle is open at y=26..28
+    static_blocked = {
+        (28, y) for y in range(29, 36)
+    } | {
+        (30, y) for y in range(29, 36)
+    }
+    start = (29, 31)
+    goal = (34, 32) # destination reached via cross-aisle at y=26 and parallel aisle x=34
+
+    # Dynamic obstacle blocks the corridor ahead at y=32
+    raw_dynamic = {(28, 32), (29, 32), (30, 32)}
+    planning_blockages = clear_nearfield_blockages(
+        raw_dynamic, start, goal, clear_goal=True, clearance_cells=0
+    )
+
+    path = whca_star(
+        start, goal, static_blocked | planning_blockages,
+        reservations=set(), width=90, height=120, horizon=16,
+        reservation_buffer_cells=2
+    )
+    assert bool(path), "WHCA* must find a valid backwards detour route"
+    # Step 1 must be backwards (South) along the aisle
+    assert (path[1][0], path[1][1]) == (29, 30), f"Step 1 must be retreat to (29, 30), got {path[1]}"
+    # Path must not step into any dynamic blockage cells
+    for x, y, _ in path:
+        assert (x, y) not in planning_blockages, f"Path stepped into blocked cell {(x, y)}"
+
+
+def test_lateral_obstacle_observations_no_rear_blockage():
+    # Robot at (29, 31) facing North
+    map_origin = (-22.5, -30.0)
+    resolution = 0.5
+    robot_pose = (-7.992, -14.526, 1.587)
+
+    # Obstacle return on the left (base_link +y) and right (base_link -y)
+    left_cell = project_directional_blockage_cell(robot_pose, (0.0, 0.4), map_origin, resolution)
+    right_cell = project_directional_blockage_cell(robot_pose, (0.0, -0.4), map_origin, resolution)
+
+    # Lateral observations must project to West (x=28) and East (x=30), NOT rear (y=30)
+    assert left_cell == (28, 31), f"Expected left cell (28, 31), got {left_cell}"
+    assert right_cell == (30, 31), f"Expected right cell (30, 31), got {right_cell}"
+    assert (29, 30) not in (left_cell, right_cell), "Lateral observations must never block rear escape"
+
+
+def test_two_amrs_observing_same_pallet_bidirectional_consistency():
+    # robot_1 at (29, 31) facing North (pi/2), observing pallet from South
+    # robot_2 at (29, 35) facing South (-pi/2), observing pallet from North
+    map_origin = (-22.5, -30.0)
+    resolution = 0.5
+    r1_pose = (-7.992, -14.526, math.pi / 2.0)
+    r2_pose = (-7.992, -12.526, -math.pi / 2.0)
+
+    # Both robots detect the pallet front faces in front of them
+    r1_hit = project_directional_blockage_cell(r1_pose, (0.4, 0.0), map_origin, resolution)
+    r2_hit = project_directional_blockage_cell(r2_pose, (0.4, 0.0), map_origin, resolution)
+
+    merged = {r1_hit, r2_hit}
+    # Merged blockages are in the middle (y=32, y=34)
+    assert (29, 31) not in merged, "robot_1 start cell must not be blocked"
+    assert (29, 35) not in merged, "robot_2 start cell must not be blocked"
+    # robot_1 rear (29, 30) and robot_2 rear (29, 36) remain completely open
+    assert (29, 30) not in merged, "robot_1 rear must be open"
+    assert (29, 36) not in merged, "robot_2 rear must be open"
+
+
+def test_true_aisle_blocking_pallet_forces_reroute_or_safe_stop():
+    # Sub-case A: Aisle blocked, bypass exists -> WHCA* finds bypass
+    static_walls = {(28, y) for y in range(29, 36)} | {(30, y) for y in range(29, 36)}
+    start = (29, 31)
+    bypass_goal = (34, 32)
+    obstacle = {(28, 32), (29, 32), (30, 32)}
+    path_bypass = whca_star(
+        start, bypass_goal, static_walls | obstacle,
+        reservations=set(), width=90, height=120, horizon=16,
+        reservation_buffer_cells=2
+    )
+    assert bool(path_bypass), "WHCA* must find bypass when alternative route exists"
+    assert (path_bypass[1][0], path_bypass[1][1]) == (29, 30), "Path must exit backwards"
+
+    # Sub-case B: Dead-end aisle (rear closed at y=29), goal behind obstacle -> WHCA* must halt (path=[])
+    dead_end_walls = static_walls | {(x, 29) for x in range(28, 31)}
+    dead_end_goal = (29, 35)
+    path_dead_end = whca_star(
+        start, dead_end_goal, dead_end_walls | obstacle,
+        reservations=set(), width=90, height=120, horizon=16,
+        reservation_buffer_cells=2
+    )
+    assert len(path_dead_end) == 0, "WHCA* must return empty path when trapped in dead end without penetrating"
+
+
+
 
 
 

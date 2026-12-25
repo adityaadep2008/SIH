@@ -1,0 +1,42 @@
+# Scenario 2: 4-Way Long Corridor Convergence
+# Main Corridor MC-NS-W (x = -7.50 m, length = 59.5 m)
+# Forces Robot 1 (Lead Northbound), Robot 3 (Trailing Northbound),
+# Robot 2 (Head-On Southbound), and Robot 4 (Aisle Merge from West)
+# to negotiate dynamic clearance with zero artificial dwell lag.
+
+tasks:
+  - id: corridor_lead_north_r1
+    at_s: 1.0
+    pickup: [-7.5, -5.0]
+    dropoff: [-4.0, 10.0]
+    priority: 95
+    ttl_s: 180.0
+    pickup_wait_s: 0.01
+    dropoff_wait_s: 0.01
+
+  - id: corridor_headon_south_r2
+    at_s: 1.0
+    pickup: [-7.5, 5.0]
+    dropoff: [-7.5, -9.0]
+    priority: 95
+    ttl_s: 180.0
+    pickup_wait_s: 0.01
+    dropoff_wait_s: 0.01
+
+  - id: corridor_trail_north_r3
+    at_s: 1.0
+    pickup: [-7.5, -10.0]
+    dropoff: [-7.5, 13.0]
+    priority: 90
+    ttl_s: 180.0
+    pickup_wait_s: 0.01
+    dropoff_wait_s: 0.01
+
+  - id: corridor_aisle_merge_r4
+    at_s: 1.0
+    pickup: [-13.0, 0.0]
+    dropoff: [-2.5, 0.0]
+    priority: 92
+    ttl_s: 180.0
+    pickup_wait_s: 0.01
+    dropoff_wait_s: 0.01

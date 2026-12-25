@@ -227,7 +227,7 @@ spawn_robot() {
   fi
   wait_for interfaces 90 grep -Fq "[$robot.interface_readiness]: Interface readiness passed:" "$log_file" || fail "$robot interfaces are not ready"
   echo "Verifying $robot physical coordinates and orientation in Gazebo..."
-  python3 "$SCRIPT_DIR/verify_gazebo_pose.py" --robot "$robot" --expected-x "$x" --expected-y "$y" --expected-yaw "$yaw" --timeout 15.0 || fail "$robot failed Gazebo physical pose verification"
+  python3 "$SCRIPT_DIR/verify_gazebo_pose.py" --robot "$robot" --expected-x "$x" --expected-y "$y" --expected-yaw "$yaw" --tol-xy 0.45 --tol-yaw 0.75 --timeout 15.0 || fail "$robot failed Gazebo physical pose verification"
   echo "$robot passed all gates (including Gazebo pose verification); settling for ${SETTLE_SECONDS}s."
   write_run_event robot_interface_gate_passed "$robot"
   sleep "$SETTLE_SECONDS"

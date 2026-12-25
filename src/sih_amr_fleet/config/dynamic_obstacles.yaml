@@ -1,0 +1,55 @@
+# Certified Dynamic Obstacle Catalogue for Simulation
+# Defines physical conservative footprints and heights for runtime kinematic carrier collision checks.
+# These values are exclusively used by the simulator-side kinematic carrier to prevent AMR penetration
+# and are NEVER communicated to fleet navigation or planning nodes.
+
+models:
+  pallet_boxes:
+    description: "Pallet with stacked boxes (AWS ClutteringA_01)"
+    model_name: "aws_robomaker_warehouse_ClutteringA_01"
+    sdf_path: "/home/rtsws/amr_ws/src/warehouse_world_custom/models/aws_robomaker_warehouse_ClutteringA_01/model.sdf"
+    collision_shape: "oriented_box"
+    size_xy_m: [2.20, 2.05]
+    collision_z_range_m: [0.03, 1.15]
+    required_visible_z_m: 0.1395
+    spawn_z_m: 0.05
+
+  clutter_c:
+    description: "Warehouse clutter set C (AWS ClutteringC_01)"
+    model_name: "aws_robomaker_warehouse_ClutteringC_01"
+    sdf_path: "/home/rtsws/amr_ws/src/warehouse_world_custom/models/aws_robomaker_warehouse_ClutteringC_01/model.sdf"
+    collision_shape: "oriented_box"
+    size_xy_m: [1.80, 2.10]
+    collision_z_range_m: [0.03, 1.80]
+    required_visible_z_m: 0.1395
+    spawn_z_m: 0.05
+
+  clutter_d:
+    description: "Warehouse clutter set D (AWS ClutteringD_01)"
+    model_name: "aws_robomaker_warehouse_ClutteringD_01"
+    sdf_path: "/home/rtsws/amr_ws/src/warehouse_world_custom/models/aws_robomaker_warehouse_ClutteringD_01/model.sdf"
+    collision_shape: "oriented_box"
+    size_xy_m: [1.10, 1.55]
+    collision_z_range_m: [0.00, 1.50]
+    required_visible_z_m: 0.1395
+    spawn_z_m: 0.05
+
+  bucket:
+    description: "Industrial mop bucket (AWS Bucket_01)"
+    model_name: "aws_robomaker_warehouse_Bucket_01"
+    sdf_path: "/home/rtsws/amr_ws/src/warehouse_world_custom/models/aws_robomaker_warehouse_Bucket_01/model.sdf"
+    collision_shape: "circle"
+    radius_m: 0.55
+    collision_z_range_m: [0.00, 1.40]
+    required_visible_z_m: 0.1395
+    spawn_z_m: 0.05
+
+  trash_can:
+    description: "Industrial trash can (AWS TrashCanC_01)"
+    model_name: "aws_robomaker_warehouse_TrashCanC_01"
+    sdf_path: "/home/rtsws/amr_ws/src/warehouse_world_custom/models/aws_robomaker_warehouse_TrashCanC_01/model.sdf"
+    collision_shape: "oriented_box"
+    size_xy_m: [1.50, 0.95]
+    collision_z_range_m: [0.03, 1.30]
+    required_visible_z_m: 0.1395
+    spawn_z_m: 0.05

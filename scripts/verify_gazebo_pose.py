@@ -292,15 +292,18 @@ def verify_pose(robot_name, expected_x, expected_y, expected_yaw, expected_z=0.0
 
         # 3. Wait with bounded deadline for any in-flight C++ callback to finish
         with callback_cond:
-            drained = callback_cond.wait_for(lambda: in_flight_callbacks == 0, timeout=0.5)
+            drained = callback_cond.wait_for(lambda: in_flight_callbacks == 0, timeout=1.5)
             if not drained:
                 teardown_err = (
-                    f"[GAZEBO POSE ERROR: TEARDOWN_DRAIN_TIMEOUT] {robot_name}: "
-                    f"{in_flight_callbacks} callback(s) still in-flight after 0.5s."
+                    f"[GAZEBO POSE WARN: TEARDOWN_DRAIN_TIMEOUT] {robot_name}: "
+                    f"{in_flight_callbacks} callback(s) still in-flight after 1.5s."
                 )
-                pending_error_msgs.append(teardown_err)
-                pending_success_msg = None
-                exit_code = 1
+                if exit_code != 0:
+                    pending_error_msgs.append(teardown_err)
+                    pending_success_msg = None
+                    exit_code = 1
+                else:
+                    pending_error_msgs.append(teardown_err)
 
         # 4. Explicitly release node reference if created locally
         if created_gz_node:

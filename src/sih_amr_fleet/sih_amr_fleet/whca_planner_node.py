@@ -292,11 +292,20 @@ class WhcaPlannerNode(Node):
         for peer_id, corridor_name in self.occupied_corridors.items():
             occupied_corridor_cells.update(self.corridors.get(corridor_name, set()))
 
-        planning_blockages = clear_nearfield_blockages(
-            set(self.blockages) | occupied_corridor_cells, start, goal,
+        # Dynamic blockages are prepared directionally by perception (blockage_detector).
+        # Clear only the robot's current cell (clearance_cells=0) so obstacles ahead
+        # remain impassable to WHCA*, while preserving rear cells for retreat/reroute.
+        cleared_dynamic_blockages = clear_nearfield_blockages(
+            set(self.blockages), start, goal,
+            clear_goal=True,
+            clearance_cells=0,
+        )
+        cleared_corridor_blockages = clear_nearfield_blockages(
+            occupied_corridor_cells, start, goal,
             clear_goal=True,
             clearance_cells=1,
         )
+        planning_blockages = cleared_dynamic_blockages | cleared_corridor_blockages
 
         # Determine dynamic CO-WHCA* priority based on conflict resolvability
         holds_mutex = bool(self.occupied_corridors.get(self.robot_id))

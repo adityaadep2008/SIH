@@ -22,6 +22,7 @@ DOCK_POSES = [
 def robot_group(robot_id, map_file, pad_pose, tracking_speed, reservation_slot, enable_faults, enable_vision, random_seed, expected_robot_ids, consolidated=True):
     # Find matching charging pad ID by X-coordinate
     dock_num = min(range(len(DOCK_POSES)), key=lambda k: abs(DOCK_POSES[k][0] - pad_pose[0])) + 1
+    pad_yaw = pad_pose[2] if len(pad_pose) > 2 else -1.5708
     params = {
         'robot_id': robot_id,
         'map_file': map_file,
@@ -37,10 +38,10 @@ def robot_group(robot_id, map_file, pad_pose, tracking_speed, reservation_slot, 
         'lidar_x_in_base_m': 0.00393584,
         'lidar_y_in_base_m': 0.0,
         'lidar_yaw_in_base_rad': 1.5707963267948966,
-        'pad_x': pad_pose[0], 'pad_y': pad_pose[1], 'pad_yaw': -1.5708,
+        'pad_x': pad_pose[0], 'pad_y': pad_pose[1], 'pad_yaw': pad_yaw,
         'dock_id': f'charging_pad_{dock_num}',
         'odom_origin_x': pad_pose[0], 'odom_origin_y': pad_pose[1],
-        'odom_origin_yaw': -1.5708,
+        'odom_origin_yaw': pad_yaw,
         'random_seed': random_seed,
         'fault_injection_enabled': enable_faults,
         'record_camera_images': enable_vision,
@@ -113,8 +114,10 @@ def generate_launch_description():
     for i in range(1, fleet_count + 1):
         env_x = os.environ.get(f'ROBOT_{i}_X')
         env_y = os.environ.get(f'ROBOT_{i}_Y')
+        env_yaw = os.environ.get(f'ROBOT_{i}_YAW')
         if env_x is not None and env_y is not None:
-            pad_coord = (float(env_x), float(env_y))
+            yaw_val = float(env_yaw) if env_yaw is not None else -1.5708
+            pad_coord = (float(env_x), float(env_y), yaw_val)
         elif fleet_count <= 4:
             pad_coord = DOCK_POSES[(i - 1) * 2]
         else:
@@ -129,7 +132,9 @@ def generate_launch_description():
         Node(package='sih_amr_fleet', executable='obstacle_spawner_node', name='obstacle_spawner_node',
              parameters=[{'random_seed': random_seed_value, 'spawning_enabled': enable_spawner_value, 'use_sim_time': True}],
              condition=IfCondition(enable_spawner), output='screen'),
-        Node(package='sih_amr_fleet', executable='task_scenario_node', name='task_scenario_node', parameters=[{'scenario_file': LaunchConfiguration('scenario_file'), 'use_sim_time': True}], condition=UnlessCondition(LaunchConfiguration('random_tasks')), output='screen'),
+        Node(package='sih_amr_fleet', executable='task_scenario_node', name='task_scenario_node',
+             parameters=[{'scenario_file': LaunchConfiguration('scenario_file'), 'use_sim_time': True}],
+             condition=UnlessCondition(LaunchConfiguration('random_tasks')), output='screen'),
         Node(package='sih_amr_fleet', executable='random_task_generator_node', name='random_task_generator_node',
              parameters=[{
                  'use_sim_time': True,

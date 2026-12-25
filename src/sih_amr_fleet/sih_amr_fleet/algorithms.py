@@ -263,6 +263,40 @@ def local_point_to_grid_cell(robot_pose, local_point, map_origin, resolution):
     )
 
 
+def project_directional_blockage_cell(robot_pose, local_point, map_origin, resolution):
+    """Transform an observed base-frame LiDAR hit into a planning-grid cell.
+
+    If the hit quantizes into the sensing robot's own grid cell (for example,
+    when halted 0.17m before an obstacle face whose surface lands in the same
+    0.5m grid bucket), projects outward along the LiDAR ray direction by one cell
+    resolution so the obstacle ahead is represented without occupying the robot's
+    own start cell or generating synthetic blockages behind it.
+    """
+    pose_x, pose_y, pose_yaw = robot_pose
+    self_cell = (
+        round((pose_x - map_origin[0]) / resolution),
+        round((pose_y - map_origin[1]) / resolution),
+    )
+    hit_cell = local_point_to_grid_cell(robot_pose, local_point, map_origin, resolution)
+    if hit_cell != self_cell:
+        return hit_cell
+
+    local_x, local_y = local_point
+    dist = math.hypot(local_x, local_y)
+    if dist < 1e-4:
+        ux, uy = 1.0, 0.0
+    else:
+        ux, uy = local_x / dist, local_y / dist
+
+    step = resolution
+    while True:
+        outward_local = (local_x + ux * step, local_y + uy * step)
+        outward_cell = local_point_to_grid_cell(robot_pose, outward_local, map_origin, resolution)
+        if outward_cell != self_cell or step > 3.0 * resolution:
+            return outward_cell
+        step += resolution
+
+
 def sensor_point_to_base(sensor_point, sensor_pose_in_base):
     """Transform a 2-D point from a fixed sensor frame into ``base_link``.
 
@@ -639,3 +673,39 @@ def avoidance_velocity(preferred, self_xy, peers, radius, horizon, max_speed,
     if speed > max_speed:
         vx, vy = vx * max_speed / speed, vy * max_speed / speed
     return vx, vy
+
+
+def circle_intersects_obb(cx: float, cy: float, radius: float,
+                          box_x: float, box_y: float, box_yaw: float,
+                          half_length: float, half_width: float) -> bool:
+    """Test 2D intersection between a circle and an oriented bounding box (OBB).
+    
+    Transforms the circle center into the box's local coordinate frame, finds
+    the closest point on the axis-aligned box in that frame, and tests the distance.
+    """
+    dx = cx - box_x
+    dy = cy - box_y
+    cos_a = math.cos(-box_yaw)
+    sin_a = math.sin(-box_yaw)
+    local_x = dx * cos_a - dy * sin_a
+    local_y = dx * sin_a + dy * cos_a
+
+    closest_x = max(-half_length, min(half_length, local_x))
+    closest_y = max(-half_width, min(half_width, local_y))
+    dist_sq = (local_x - closest_x) ** 2 + (local_y - closest_y) ** 2
+    return dist_sq < (radius ** 2)
+
+
+def circle_intersects_circle(c1x: float, c1y: float, r1: float,
+                             c2x: float, c2y: float, r2: float) -> bool:
+    """Test 2D intersection between two circles."""
+    dist_sq = (c1x - c2x) ** 2 + (c1y - c2y) ** 2
+    return dist_sq < ((r1 + r2) ** 2)
+
+
+def quaternion_to_planar_yaw(qx: float, qy: float, qz: float, qw: float) -> float:
+    """Convert orientation quaternion to planar yaw in radians [-pi, pi]."""
+    siny_cosp = 2.0 * (qw * qz + qx * qy)
+    cosy_cosp = 1.0 - 2.0 * (qy * qy + qz * qz)
+    return math.atan2(siny_cosp, cosy_cosp)
+

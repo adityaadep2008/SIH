@@ -14,10 +14,12 @@ Replaces Gazebo wheel physics with a deterministic kinematic motion model:
 
 import collections
 import concurrent.futures
+import json
 import math
 import os
 import pathlib
 import random
+import re
 import threading
 import time
 import yaml
@@ -28,10 +30,16 @@ from rclpy.node import Node
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
 from rosgraph_msgs.msg import Clock
+from std_msgs.msg import String
 from sih_amr_interfaces.msg import DockProtocol, FleetHeader, RobotState
 
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
-from .algorithms import body_velocity_to_map
+from .algorithms import (
+    body_velocity_to_map,
+    circle_intersects_obb,
+    circle_intersects_circle,
+    quaternion_to_planar_yaw,
+)
 from .common import FLEET_STATE_QOS, POSE_QOS, PROTOCOL_QOS, header, new_session_id, now_seconds, wrap_angle
 from .map_geometry import map_geometry_from_data
 
@@ -140,6 +148,13 @@ class KinematicCarrierNode(Node):
         self.physical_shelves: List[Tuple[float, float, float, float]] = []
         
         self._load_map()
+
+        # Certified dynamic obstacle catalogue and active registry
+        self.obstacles_file = self.declare_parameter('obstacles_file', '').value
+        self.obstacle_catalogue: Dict[str, dict] = {}
+        self.dynamic_obstacles: Dict[str, dict] = {}
+        self._dynobs_pattern = re.compile(r'^sih_dynobs__(?P<key>[a-zA-Z0-9_]+)__(?P<uid>[a-zA-Z0-9_]+)$')
+        self._load_dynamic_obstacles()
         
         # Determine active robots and initial poses
         fleet_count = int(os.environ.get('FLEET_COUNT', '4'))
@@ -185,6 +200,10 @@ class KinematicCarrierNode(Node):
         )
         self.true_pose_pub = self.create_publisher(
             RobotState, '/simulation/true_pose', FLEET_STATE_QOS
+        )
+        # Simulator-private dynamic obstacle registration diagnostic
+        self.dyn_obs_diag_pub = self.create_publisher(
+            String, '/simulation/dynamic_obstacles', FLEET_STATE_QOS
         )
         
         # Gazebo Sim Transport client for batch pose updates
@@ -274,6 +293,69 @@ class KinematicCarrierNode(Node):
             except Exception as e:
                 self.get_logger().error(f'Error reading warehouse layout file {layout_path}: {e}')
 
+    def _load_dynamic_obstacles(self):
+        """Load approved dynamic obstacle shapes and footprints from configuration catalogue."""
+        candidates = [
+            self.obstacles_file,
+            os.environ.get('DYNAMIC_OBSTACLES_CONFIG', ''),
+            os.path.join(os.getcwd(), 'src/sih_amr_fleet/config/dynamic_obstacles.yaml'),
+            '/home/rtsws/amr_ws/src/SIH/src/sih_amr_fleet/config/dynamic_obstacles.yaml',
+        ]
+        from ament_index_python.packages import get_package_share_directory
+        try:
+            candidates.append(os.path.join(get_package_share_directory('sih_amr_fleet'), 'config', 'dynamic_obstacles.yaml'))
+        except Exception:
+            pass
+
+        cfg_path = None
+        for c in candidates:
+            if c and os.path.exists(c):
+                cfg_path = c
+                break
+
+        if cfg_path:
+            try:
+                data = yaml.safe_load(pathlib.Path(cfg_path).read_text()) or {}
+                for key, spec in data.get('models', {}).items():
+                    shape = spec.get('collision_shape', 'circle')
+                    size_xy = spec.get('size_xy_m', [1.0, 1.0])
+                    radius = float(spec.get('radius_m', 0.5))
+                    half_len = float(size_xy[0]) / 2.0
+                    half_wid = float(size_xy[1]) / 2.0
+                    bounding_radius = math.hypot(half_len, half_wid) if shape == 'oriented_box' else radius
+                    self.obstacle_catalogue[key] = {
+                        'key': key,
+                        'collision_shape': shape,
+                        'size_xy_m': (float(size_xy[0]), float(size_xy[1])),
+                        'half_length': half_len,
+                        'half_width': half_wid,
+                        'radius': radius,
+                        'bounding_radius': bounding_radius,
+                        'collision_z_range_m': spec.get('collision_z_range_m', [0.0, 1.5]),
+                        'required_visible_z_m': spec.get('required_visible_z_m', 0.1395),
+                    }
+                self.get_logger().info(
+                    f'Loaded dynamic obstacle catalogue with {len(self.obstacle_catalogue)} approved models from {cfg_path}'
+                )
+            except Exception as e:
+                self.get_logger().error(f'Error reading dynamic obstacles config {cfg_path}: {e}')
+
+    def _publish_dyn_obs_diagnostic(self):
+        """Publish simulator-private dynamic obstacle registry diagnostic (registration status only)."""
+        diag = {
+            'timestamp': now_seconds(self),
+            'count': len(self.dynamic_obstacles),
+            'obstacles': [
+                {
+                    'name': name,
+                    'key': obs['key'],
+                    'shape': obs['collision_shape'],
+                }
+                for name, obs in self.dynamic_obstacles.items()
+            ]
+        }
+        self.dyn_obs_diag_pub.publish(String(data=json.dumps(diag)))
+
     def _on_cmd_vel(self, robot_id: str, msg: Twist):
         robot = self.robots.get(robot_id)
         if robot:
@@ -286,14 +368,69 @@ class KinematicCarrierNode(Node):
         self.last_sim_time = sim_s
 
     def _on_gz_poses(self, msg: GzPose_V):
-        """Cache Gazebo Sim entity IDs to prevent lookup errors and eliminate console spam."""
+        """Cache Gazebo Sim entity IDs and track dynamic obstacle entities."""
+        now_s = now_seconds(self)
+        seen_dynobs = set()
+        new_or_updated = False
+
         for p in msg.pose:
+            # Robot entity ID tracking
             for rid in self.robots:
                 if p.name in (f'{rid}/turtlebot4', rid):
                     if p.id != 0 and self.gz_entity_ids.get(rid) != p.id:
                         self.gz_entity_ids[rid] = p.id
                         self.get_logger().info(f'Resolved Gazebo entity ID for {rid} ({p.name}) -> {p.id}')
                         self._force_gz_sync = True
+
+            # Dynamic obstacle tracking: check pattern on root model names
+            # Exclude child links containing '/' or '::'
+            if '/' not in p.name and '::' not in p.name:
+                m = self._dynobs_pattern.match(p.name)
+                if m:
+                    model_key = m.group('key')
+                    if model_key in self.obstacle_catalogue:
+                        cat = self.obstacle_catalogue[model_key]
+                        yaw = quaternion_to_planar_yaw(
+                            p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w
+                        )
+                        seen_dynobs.add(p.name)
+                        prev = self.dynamic_obstacles.get(p.name)
+                        if prev is None:
+                            new_or_updated = True
+                            self.get_logger().info(
+                                f'Registered dynamic obstacle {p.name} (key: {model_key}) at '
+                                f'x={p.position.x:.2f}, y={p.position.y:.2f}, yaw={yaw:.2f} rad'
+                            )
+                        elif (abs(prev['x'] - p.position.x) > 0.01 or
+                              abs(prev['y'] - p.position.y) > 0.01 or
+                              abs(prev['yaw'] - yaw) > 0.02):
+                            new_or_updated = True
+
+                        self.dynamic_obstacles[p.name] = {
+                            'name': p.name,
+                            'key': model_key,
+                            'x': float(p.position.x),
+                            'y': float(p.position.y),
+                            'z': float(p.position.z),
+                            'yaw': yaw,
+                            'last_seen': now_s,
+                            'collision_shape': cat['collision_shape'],
+                            'half_length': cat['half_length'],
+                            'half_width': cat['half_width'],
+                            'radius': cat['radius'],
+                            'bounding_radius': cat['bounding_radius'],
+                        }
+
+        # Check for expired/removed dynamic obstacles if not seen in 5 seconds
+        expired = [name for name, obs in self.dynamic_obstacles.items() if (now_s - obs['last_seen']) > 5.0]
+        if expired:
+            for name in expired:
+                del self.dynamic_obstacles[name]
+                self.get_logger().info(f'Evicted removed dynamic obstacle {name}')
+            new_or_updated = True
+
+        if new_or_updated:
+            self._publish_dyn_obs_diagnostic()
 
     def _is_position_collision_free(self, robot_id: str, x: float, y: float, curr_x: Optional[float] = None, curr_y: Optional[float] = None) -> bool:
         """Check if a circular footprint at (x, y) intersects shelves, walls, or other AMRs.
@@ -353,6 +490,29 @@ class KinematicCarrierNode(Node):
             if other_id != robot_id:
                 dist = math.hypot(x - other_robot.true_x, y - other_robot.true_y)
                 if dist < (2.0 * self.robot_radius):
+                    return False
+
+        # Dynamic obstacles collision check
+        for obs in self.dynamic_obstacles.values():
+            ox = obs['x']
+            oy = obs['y']
+            br = obs['bounding_radius']
+            # Fast bounding circle rejection
+            if math.hypot(x - ox, y - oy) > (self.robot_radius + br):
+                continue
+            shape = obs['collision_shape']
+            if shape == 'oriented_box':
+                if circle_intersects_obb(
+                    x, y, self.robot_radius,
+                    ox, oy, obs['yaw'],
+                    obs['half_length'], obs['half_width']
+                ):
+                    return False
+            elif shape == 'circle':
+                if circle_intersects_circle(
+                    x, y, self.robot_radius,
+                    ox, oy, obs['radius']
+                ):
                     return False
 
         return True

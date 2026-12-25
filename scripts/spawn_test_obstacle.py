@@ -46,36 +46,59 @@ def detect_active_ros_environment() -> Dict[str, str]:
     return env_vars
 
 
-WORKSPACE_INSTALL = Path("/home/rtsws/amr_ws/install")
-need_reexec = False
+# ==============================================================================
+# SELF-HEALING ENVIRONMENT & AUTO-DISCOVERY
+# ==============================================================================
+if "AMR_OBSTACLE_REEXEC" not in os.environ:
+    cmd = 'source /opt/ros/jazzy/setup.bash && [ -f /home/rtsws/amr_ws/install/setup.bash ] && source /home/rtsws/amr_ws/install/setup.bash; env'
+    try:
+        res = subprocess.run(['bash', '-c', cmd], capture_output=True, text=True, check=True)
+        for line in res.stdout.splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                if 'ROS' in k or 'AMENT' in k or k in ('PATH', 'LD_LIBRARY_PATH', 'PYTHONPATH', 'CYCLONEDDS_URI', 'RMW_IMPLEMENTATION', 'ZENOH_SESSION_CONFIG_URI'):
+                    os.environ[k] = v
+    except Exception:
+        pass
 
-# Ensure python path has workspace site-packages
-if WORKSPACE_INSTALL.exists():
-    for sp in sorted(WORKSPACE_INSTALL.glob("**/site-packages")):
-        if str(sp) not in sys.path:
-            sys.path.insert(0, str(sp))
-
-# Ensure dynamic linker finds interface shared libraries (.so)
-current_ld = os.environ.get("LD_LIBRARY_PATH", "")
-lib_dirs = [str(p) for p in sorted(WORKSPACE_INSTALL.glob("**/lib")) if p.is_dir()]
-missing_libs = [d for d in lib_dirs if d not in current_ld]
-if missing_libs:
-    os.environ["LD_LIBRARY_PATH"] = ":".join(missing_libs + ([current_ld] if current_ld else []))
-    need_reexec = True
-
-detected_env = detect_active_ros_environment()
-for k, v in detected_env.items():
-    if os.environ.get(k) != v:
+    detected_env = detect_active_ros_environment()
+    for k, v in detected_env.items():
         os.environ[k] = v
-        need_reexec = True
 
-# Re-execute process once if LD_LIBRARY_PATH or ROS_DOMAIN_ID changed so ld.so and rclpy pick it up
-if need_reexec and "AMR_OBSTACLE_REEXEC" not in os.environ:
+    if "ROS_DOMAIN_ID" not in os.environ:
+        os.environ["ROS_DOMAIN_ID"] = "42"
+
     os.environ["AMR_OBSTACLE_REEXEC"] = "1"
-    os.execvpe(sys.executable, [sys.executable] + sys.argv, os.environ)
+    py_bin = sys.executable if sys.executable else "/usr/bin/python3"
+    os.execvpe(py_bin, [py_bin] + sys.argv, os.environ)
 
 
+
+
+
+def load_obstacle_catalogue() -> Dict[str, dict]:
+    """Load certified obstacle model catalogue if available."""
+    candidates = [
+        os.path.join(os.path.dirname(__file__), "../src/sih_amr_fleet/config/dynamic_obstacles.yaml"),
+        "/home/rtsws/amr_ws/src/SIH/src/sih_amr_fleet/config/dynamic_obstacles.yaml",
+    ]
+    for c in candidates:
+        if os.path.exists(c):
+            try:
+                import yaml
+                data = yaml.safe_load(Path(c).read_text()) or {}
+                return data.get("models", {})
+            except Exception:
+                pass
+    return {}
+
+
+_CATALOGUE = load_obstacle_catalogue()
 MODEL_PRESETS = {
+    k: v.get("sdf_path", "")
+    for k, v in _CATALOGUE.items()
+    if v.get("sdf_path")
+} or {
     "pallet_boxes": "/home/rtsws/amr_ws/src/warehouse_world_custom/models/aws_robomaker_warehouse_ClutteringA_01/model.sdf",
     "clutter_c": "/home/rtsws/amr_ws/src/warehouse_world_custom/models/aws_robomaker_warehouse_ClutteringC_01/model.sdf",
     "clutter_d": "/home/rtsws/amr_ws/src/warehouse_world_custom/models/aws_robomaker_warehouse_ClutteringD_01/model.sdf",
@@ -353,7 +376,8 @@ def main():
 
         x, y, target_info = compute_lookahead_intersection(waypoints, pose, args.ahead)
 
-    obs_name = args.name or f"target_obs_{resolved_robot}_{int(time.time())}"
+    unique_id = f"{resolved_robot}_{int(time.time())}"
+    obs_name = args.name or f"sih_dynobs__{args.model}__{unique_id}"
     model_file = MODEL_PRESETS[args.model]
 
     print(f"\n========================================================")
@@ -378,13 +402,69 @@ def main():
 
     try:
         res = subprocess.run(cmd, capture_output=True, text=True, check=True)
-        print(f"✔ Successfully spawned targeted obstacle '{obs_name}' at ({x:.2f}, {y:.2f})!")
-        print(f"  This obstacle now intersects {resolved_robot}'s path, forcing immediate WHCA* replanning.")
+        print(f"✔ Successfully spawned targeted obstacle '{obs_name}' into Gazebo!")
         print(f"  Gazebo output: {res.stdout.strip()}")
     except subprocess.CalledProcessError as e:
         print(f"✗ Failed to spawn obstacle in Gazebo: {e.stderr.strip()}")
         sys.exit(1)
 
+    # Verify carrier registration via simulator-private diagnostic
+    print(f"[*] Waiting for kinematic carrier registration on /simulation/dynamic_obstacles...")
+    registered = wait_for_carrier_registration(obs_name, timeout_s=args.timeout)
+    if registered:
+        print(f"✔ Kinematic carrier registered obstacle in pre-move collision gate.")
+        print(f"  The obstacle cannot be penetrated by AMRs and will be detected by LiDAR scans to trigger WHCA* replanning.")
+    else:
+        print(f"⚠ Warning: Carrier registration acknowledgement timed out after {args.timeout:.1f}s.")
+        print(f"  Check /simulation/dynamic_obstacles or kinematic carrier logs.")
+
+
+def wait_for_carrier_registration(entity_name: str, timeout_s: float = 5.0) -> bool:
+    """Listen to /simulation/dynamic_obstacles to confirm carrier registered the obstacle."""
+    try:
+        import rclpy
+        from rclpy.node import Node
+        from std_msgs.msg import String
+        import json
+    except ImportError:
+        return False
+
+    if not rclpy.ok():
+        rclpy.init()
+
+    registered = False
+    node = Node("dynobs_registration_probe")
+
+    def on_diag(msg):
+        nonlocal registered
+        try:
+            data = json.loads(msg.data)
+            for obs in data.get("obstacles", []):
+                name = obs.get("name", "")
+                if entity_name in name or name in entity_name:
+                    registered = True
+                    break
+        except Exception:
+            pass
+
+    from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
+    qos = QoSProfile(
+        history=HistoryPolicy.KEEP_LAST,
+        depth=10,
+        reliability=ReliabilityPolicy.BEST_EFFORT,
+    )
+    node.create_subscription(String, "/simulation/dynamic_obstacles", on_diag, qos)
+
+    start_t = time.time()
+    while time.time() - start_t < timeout_s:
+        rclpy.spin_once(node, timeout_sec=0.1)
+        if registered:
+            break
+
+    node.destroy_node()
+    return registered
+
 
 if __name__ == "__main__":
     main()
+

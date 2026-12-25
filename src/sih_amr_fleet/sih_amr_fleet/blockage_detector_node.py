@@ -7,6 +7,7 @@ from sih_amr_interfaces.msg import BlockageObservation, GridCell, RobotState
 
 from .algorithms import (
     expand_grid_cells, filter_unexpected_blockages, local_point_to_grid_cell,
+    project_directional_blockage_cell,
 )
 from .common import (
     FLEET_STATE_QOS, POSE_QOS, PROTOCOL_QOS, header, new_session_id,
@@ -25,7 +26,7 @@ class BlockageDetectorNode(Node):
         # is shared. Local safety still reacts to every scan immediately.
         self.persistence = self.declare_parameter('persistence_frames', 5).value
         self.observation_ttl_s = self.declare_parameter(
-            'blockage_observation_ttl_s', 0.75).value
+            'blockage_observation_ttl_s', 2.5).value
         self.static_clearance = self.declare_parameter(
             'blockage_static_clearance_cells', 1).value
         self.robot_clearance = self.declare_parameter(
@@ -99,29 +100,33 @@ class BlockageDetectorNode(Node):
         if self.pose is None: return
         active = set()
         width = grid.info.width
+        robot_pose = (self.pose.x, self.pose.y, self.pose.theta)
+        map_origin = (self.map_origin_x, self.map_origin_y)
+        self_cell = self.pose_to_cell(self.pose)
+
         for i, value in enumerate(grid.data):
             if value < 80: continue
-            # The local costmap is in base_link coordinates, whereas WHCA*
-            # consumes integer cells in the map grid.  The old code merely
-            # added local metres to map metres and published those rounded
-            # metre values as cell indices, both omitting robot yaw and using
-            # the wrong coordinate system.
             local_x = ((i % width) + 0.5) * grid.info.resolution + grid.info.origin.position.x
             local_y = ((i // width) + 0.5) * grid.info.resolution + grid.info.origin.position.y
-            key = local_point_to_grid_cell(
-                (self.pose.x, self.pose.y, self.pose.theta), (local_x, local_y),
-                (self.map_origin_x, self.map_origin_y), self.map_resolution,
+            key = project_directional_blockage_cell(
+                robot_pose, (local_x, local_y), map_origin, self.map_resolution
             )
-            active.add(key)
+            if key != self_cell:
+                active.add(key)
 
         now = now_seconds(self)
         self.robot_poses = {
             robot_id: record for robot_id, record in self.robot_poses.items()
             if record[1] >= now
         }
+        peer_cells = {
+            self.pose_to_cell(record[0])
+            for robot_id, record in self.robot_poses.items()
+            if robot_id != self.robot_id
+        }
         active = filter_unexpected_blockages(
             active, self.expected_cells,
-            {self.pose_to_cell(record[0]) for record in self.robot_poses.values()},
+            peer_cells,
             self.map_width, self.map_height,
             boundary_clearance_cells=self.boundary_clearance,
             robot_clearance_cells=self.robot_clearance,

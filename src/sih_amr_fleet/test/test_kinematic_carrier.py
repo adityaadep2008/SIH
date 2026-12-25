@@ -652,6 +652,124 @@ def test_periodic_telemetry_enhanced_metrics():
             rclpy.shutdown()
 
 
+def test_carrier_dynamic_obstacle_catalogue_and_collision():
+    """Verify that dynamic obstacles from catalogue block AMR movement and allow free space."""
+    import rclpy
+    from sih_amr_fleet.kinematic_carrier_node import KinematicCarrierNode
+
+    shutdown_at_end = False
+    if not rclpy.ok():
+        rclpy.init()
+        shutdown_at_end = True
+
+    try:
+        node = KinematicCarrierNode()
+        assert 'pallet_boxes' in node.obstacle_catalogue
+        assert 'trash_can' in node.obstacle_catalogue
+
+        from sih_amr_fleet.common import now_seconds
+        current_time = now_seconds(node)
+
+        # Register a mock pallet_boxes at (0.0, 0.0, yaw=0.0)
+        # Pallet size: [2.20, 2.05] -> half_len=1.10, half_wid=1.025
+        node.dynamic_obstacles['sih_dynobs__pallet_boxes__test1'] = {
+            'name': 'sih_dynobs__pallet_boxes__test1',
+            'key': 'pallet_boxes',
+            'x': 0.0,
+            'y': 0.0,
+            'z': 0.05,
+            'yaw': 0.0,
+            'last_seen': current_time,
+            'collision_shape': 'oriented_box',
+            'half_length': 1.10,
+            'half_width': 1.025,
+            'radius': 0.5,
+            'bounding_radius': 1.5,
+        }
+
+        # 1. Candidate pose inside obstacle must be rejected
+        assert not node._is_position_collision_free('robot_1', 0.0, 0.0)
+
+        # 2. Candidate pose within robot radius (0.17m) of obstacle boundary must be rejected
+        # Boundary at x=1.10, candidate at x=1.20 (dist=0.10 < 0.17)
+        assert not node._is_position_collision_free('robot_1', 1.20, 0.0)
+
+        # 3. Candidate pose clearly outside (x=1.50, dist=0.40 > 0.17) must be accepted
+        assert node._is_position_collision_free('robot_1', 1.50, 0.0)
+
+        # 4. Rotated box test: rotate 90 degrees (pi/2)
+        node.dynamic_obstacles['sih_dynobs__pallet_boxes__test1']['yaw'] = math.pi / 2.0
+        # In world coordinates, Y is now half-length 1.10, X is half-width 1.025
+        # x=1.20 (dist to 1.025 is 0.175 > 0.170) -> collision free!
+        assert node._is_position_collision_free('robot_1', 1.25, 0.0)
+        # y=1.20 (dist to 1.10 is 0.10 < 0.17) -> collision!
+        assert not node._is_position_collision_free('robot_1', 0.0, 1.20)
+
+        # 5. Eviction test: if last_seen exceeds 5s timeout during _on_gz_poses
+        class MockMsg:
+            pose = []
+
+        # When fresh, obstacle must NOT be evicted
+        node._on_gz_poses(MockMsg())
+        assert 'sih_dynobs__pallet_boxes__test1' in node.dynamic_obstacles
+
+        # Set last_seen 10 seconds in the past -> must be evicted
+        node.dynamic_obstacles['sih_dynobs__pallet_boxes__test1']['last_seen'] = current_time - 10.0
+        node._on_gz_poses(MockMsg())
+        assert 'sih_dynobs__pallet_boxes__test1' not in node.dynamic_obstacles
+
+        node.destroy_node()
+    finally:
+        if shutdown_at_end:
+            rclpy.shutdown()
+
+
+def test_dynamic_obstacle_diagnostic_sanitization():
+    """Ensure dynamic obstacle diagnostic publishes registry status without ground-truth x, y, yaw."""
+    import json
+    import rclpy
+    from sih_amr_fleet.kinematic_carrier_node import KinematicCarrierNode
+
+    shutdown_at_end = False
+    if not rclpy.ok():
+        rclpy.init()
+        shutdown_at_end = True
+
+    try:
+        node = KinematicCarrierNode()
+        node.dynamic_obstacles['sih_dynobs__test'] = {
+            'key': 'pallet_boxes',
+            'collision_shape': 'box',
+            'x': 1.234,
+            'y': 5.678,
+            'yaw': 0.789,
+            'last_seen': 100.0,
+        }
+        published_msgs = []
+        original_pub = node.dyn_obs_diag_pub.publish
+        node.dyn_obs_diag_pub.publish = lambda msg: published_msgs.append(msg)
+
+        node._publish_dyn_obs_diagnostic()
+        assert len(published_msgs) == 1
+        data = json.loads(published_msgs[0].data)
+        assert data['count'] == 1
+        obs = data['obstacles'][0]
+        assert obs['name'] == 'sih_dynobs__test'
+        assert obs['key'] == 'pallet_boxes'
+        assert obs['shape'] == 'box'
+        # Verify no ground-truth coordinates are published
+        assert 'x' not in obs
+        assert 'y' not in obs
+        assert 'yaw' not in obs
+
+        node.destroy_node()
+    finally:
+        if shutdown_at_end:
+            rclpy.shutdown()
+
+
+
+
 
 
 
