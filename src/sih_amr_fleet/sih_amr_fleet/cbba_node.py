@@ -1,5 +1,6 @@
 import json
 import math
+import os
 import pathlib
 import yaml
 import rclpy
@@ -24,6 +25,7 @@ from .common import (
     now_seconds,
     stamp_seconds,
 )
+from .eta_bid_prefetch import BidEtaCache, FREEZE_TOPIC, REQUEST_TOPIC, encode, response_topic, task_identity
 from .map_geometry import map_geometry_from_data
 
 UNAVAILABLE_BID = 1.0e9
@@ -128,11 +130,22 @@ class CbbaNode(Node):
                 TaskExecutionStatus, f'/{rid}/task_execution_status',
                 self.on_execution, TASK_EXECUTION_QOS)
         self.create_subscription(FleetHealth, '/fleet/health', self.on_health, FLEET_STATE_QOS)
+        self.eta_bid_cache = None
+        if os.environ.get('SIH_ETA_ENABLED') == 'true' and os.environ.get('SIH_ETA_BID_SHADOW') == 'true':
+            self.eta_bid_cache = BidEtaCache(self.robot_id, self.session_id)
+            self.eta_bid_pose_stamp = None
+            self.eta_bid_generation = 0
+            self.eta_request_pub = self.create_publisher(String, REQUEST_TOPIC, PROTOCOL_QOS)
+            self.eta_freeze_pub = self.create_publisher(String, FREEZE_TOPIC, PROTOCOL_QOS)
+            self.create_subscription(String, response_topic(self.robot_id), self.on_eta_bid_forecast, PROTOCOL_QOS)
+            self.create_timer(0.2, self.prefetch_eta_bids)
         self.create_timer(0.5, self.run_round)
         self.get_logger().info(f'CbbaNode initialized for {self.robot_id}')
 
     def on_state(self, msg):
         self.pose = msg.pose
+        if self.eta_bid_cache is not None:
+            self.eta_bid_pose_stamp = stamp_seconds(msg.fleet_header.sent_at) if msg.localization_valid else None
         if not self._received_local_state:
             self._received_local_state = True
             self.get_logger().info('CBBA received first local RobotState sample')
@@ -141,6 +154,8 @@ class CbbaNode(Node):
         if msg.fleet_header.robot_id != self.robot_id or not msg.localization_valid:
             return
         self.pose = msg.pose
+        if self.eta_bid_cache is not None:
+            self.eta_bid_pose_stamp = stamp_seconds(msg.fleet_header.sent_at)
         if not self._received_fleet_state:
             self._received_fleet_state = True
             self.get_logger().info('CBBA received first fleet RobotState sample')
@@ -153,9 +168,53 @@ class CbbaNode(Node):
             return
         self.tasks[msg.task.task_id] = msg.task
         self.task_seen_at.setdefault(msg.task.task_id, now_seconds(self))
+        if self.eta_bid_cache is not None:
+            self.prefetch_eta_bids()
         if not self._received_task:
             self._received_task = True
             self.get_logger().info(f'CBBA received first task announcement: {msg.task.task_id}')
+
+    def unassigned_tasks(self):
+        return sorted(
+            (task for task in self.tasks.values()
+             if task.task_id not in self.executing_tasks and task.task_id not in self.completed_tasks),
+            key=lambda task: (stamp_seconds(task.created_at), -task.priority, task.task_id),
+        )
+
+    def prefetch_eta_bids(self):
+        if self.pose is None:
+            return
+        now = now_seconds(self)
+        idle_count = sum(self.busy_robots.get(rid) is None for rid in self.expected_robot_ids)
+        width = max(1, min(len(self.expected_robot_ids), idle_count * 2))
+        # Refresh active candidates and the next queued task before it can
+        # slide into the window. Retain at most one slot while this robot is busy.
+        limit = 1 if self.robot_id in self.busy_robots else width + 1
+        candidates = [
+            task for task in self.unassigned_tasks()[:limit]
+            if stamp_seconds(task.expires_at) >= now
+            and self.own_bids.get(task.task_id, (BUSY_BID_FLOOR, 0))[0] >= BUSY_BID_FLOOR
+        ]
+        self.eta_bid_cache.prune({task_identity(task) for task in candidates})
+        for task in candidates:
+            request = self.eta_bid_cache.request(
+                task_identity(task), task.task_id, (self.pose.x, self.pose.y), self.eta_bid_pose_stamp,
+                (task.pickup.x, task.pickup.y), (task.dropoff.x, task.dropoff.y), now,
+            )
+            if request is not None:
+                self.publish_eta_event(self.eta_request_pub, request)
+
+    def on_eta_bid_forecast(self, msg):
+        try:
+            self.eta_bid_cache.receive(json.loads(msg.data), now_seconds(self))
+        except (TypeError, ValueError, KeyError, AttributeError):
+            pass  # ETA remains advisory when a response is malformed.
+
+    def publish_eta_event(self, publisher, payload):
+        try:
+            publisher.publish(String(data=encode(payload)))
+        except (RuntimeError, ValueError) as error:
+            self.get_logger().warning(f'ETA shadow telemetry unavailable: {error}', throttle_duration_sec=5.0)
 
     def publish_task_receipt(self, task_id, source_robot_id, source_session_id, source_seq):
         receipt_key = (source_session_id, int(source_seq), task_id)
@@ -424,7 +483,9 @@ class CbbaNode(Node):
 
     def forget_task(self, task_id):
         """Remove all auction and commitment state for a terminal task."""
-        self.tasks.pop(task_id, None)
+        task = self.tasks.pop(task_id, None)
+        if task is not None and self.eta_bid_cache is not None:
+            self.eta_bid_cache.forget(task_identity(task))
         self.task_seen_at.pop(task_id, None)
         self.winners.pop(task_id, None)
         self.bid_views.pop(task_id, None)
@@ -540,8 +601,7 @@ class CbbaNode(Node):
 
         # Prioritize executing tasks and the earliest active unassigned tasks to prevent queue saturation
         executing = [t for t in self.tasks.values() if t.task_id in self.executing_tasks]
-        unassigned = [t for t in self.tasks.values() if t.task_id not in self.executing_tasks and t.task_id not in self.completed_tasks]
-        unassigned.sort(key=lambda t: (stamp_seconds(t.created_at), -t.priority, t.task_id))
+        unassigned = self.unassigned_tasks()
         active_claim_task_id = unassigned[0].task_id if unassigned else None
         idle_count = len([rid for rid in self.expected_robot_ids if self.busy_robots.get(rid) is None])
         auction_count = max(1, min(len(self.expected_robot_ids), idle_count * 2))
@@ -557,6 +617,7 @@ class CbbaNode(Node):
                 # Clear the penalty bid so it can bid its true competitive cost.
                 self.own_bids.pop(task.task_id, None)
 
+            previous_bid = self.own_bids.get(task.task_id)
             if busy_self is not None and busy_self[0] != task.task_id:
                 # Robot is busy with another task; apply busy penalty to bid, but
                 # continue participating in consensus so unanimous quorum can commit.
@@ -565,6 +626,14 @@ class CbbaNode(Node):
 
             own_bid_value, own_bid_epoch = freeze_auction_value(
                 self.own_bids, task.task_id, (self.bid(task), 1))
+            if self.eta_bid_cache is not None and previous_bid != (own_bid_value, own_bid_epoch):
+                self.eta_bid_generation += 1
+                observation = self.eta_bid_cache.freeze(
+                    task_identity(task), task.task_id, now_seconds(self), own_bid_value,
+                    math.isfinite(own_bid_value) and 0 <= own_bid_value < BUSY_BID_FLOOR,
+                    self.eta_bid_generation,
+                )
+                self.publish_eta_event(self.eta_freeze_pub, observation)
 
             committed = self.executing_tasks.get(task.task_id)
             if committed is not None:

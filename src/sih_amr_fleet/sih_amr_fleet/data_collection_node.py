@@ -18,9 +18,11 @@ from sih_amr_interfaces.msg import (
 )
 
 from .common import (
-    FLEET_STATE_QOS, POSE_QOS, PROTOCOL_QOS, TASK_SOURCE_QOS,
+    FLEET_STATE_QOS, POSE_QOS, PROTOCOL_QOS, TASK_EXECUTION_QOS, TASK_SOURCE_QOS,
     now_seconds, stamp_seconds, quaternion_to_euler, wrap_angle
 )
+from .eta_bid_prefetch import BidForecastQueue, FREEZE_TOPIC, REQUEST_TOPIC, encode, response_topic
+from .eta_observer import EtaObserver, EtaWorker
 
 
 ROSOUT_QOS = QoSProfile(
@@ -49,6 +51,8 @@ class DataCollectionNode(Node):
         self.map_resolution_m = self.declare_parameter('map_resolution_m', 0.5).value
         self.lean_telemetry = self.declare_parameter('lean_telemetry', True).value
         self.last_state_log_time = {}
+        self.eta = None
+        self.eta_bid_forecasts = None
         self.robot_ids = self.declare_parameter('robot_ids', [
             'robot_1', 'robot_2', 'robot_3', 'robot_4',
             'robot_5', 'robot_6', 'robot_7', 'robot_8'
@@ -113,6 +117,30 @@ class DataCollectionNode(Node):
         except Exception as e:
             self.get_logger().error(f'Failed to open telemetry log {self.output_file}: {e}')
 
+        if self.file_handle and os.environ.get('SIH_ETA_ENABLED') == 'true':
+            worker = None
+            try:
+                worker = EtaWorker()
+            except OSError as error:
+                self.get_logger().warning(f'ETA model worker unavailable: {error}')
+            self.eta = EtaObserver(
+                self.write_eta_record, len(self.robot_ids),
+                float(os.environ.get('FLEET_TRACKING_SPEED_MPS', '0.46')), worker,
+            )
+            self.create_timer(0.25, self.eta.drain)
+            if os.environ.get('SIH_ETA_BID_SHADOW') == 'true':
+                self.eta_bid_publishers = {
+                    rid: self.create_publisher(String, response_topic(rid), PROTOCOL_QOS)
+                    for rid in self.robot_ids
+                }
+                self.eta_bid_forecasts = BidForecastQueue(
+                    self.eta, self.write_eta_record, self.publish_eta_forecast,
+                    lambda: now_seconds(self), self.robot_ids,
+                )
+                self.create_subscription(String, REQUEST_TOPIC, self.on_eta_bid_request, PROTOCOL_QOS)
+                self.create_subscription(String, FREEZE_TOPIC, self.on_eta_bid_freeze, PROTOCOL_QOS)
+                self.create_timer(0.02, self.eta_bid_forecasts.drain)
+
         # Subscriptions across fleet coordination topics
         self.create_subscription(RobotState, '/fleet/robot_state', self.on_robot_state, FLEET_STATE_QOS)
         self.create_subscription(FleetHealth, '/fleet/health', self.on_health, FLEET_STATE_QOS)
@@ -123,7 +151,7 @@ class DataCollectionNode(Node):
         self.create_subscription(String, '/fleet/task_wire', self.on_local_task_wire, FLEET_STATE_QOS)
         self.create_subscription(String, '/fleet/task_receipt', self.on_task_receipt, FLEET_STATE_QOS)
         self.create_subscription(TaskConsensus, '/fleet/task_consensus', self.on_consensus, PROTOCOL_QOS)
-        self.create_subscription(TaskExecutionStatus, '/fleet/task_execution_status', self.on_execution, FLEET_STATE_QOS)
+        self.create_subscription(TaskExecutionStatus, '/fleet/task_execution_status', self.on_execution, TASK_EXECUTION_QOS)
         self.create_subscription(BlockageObservation, '/fleet/blockage_observation', self.on_blockage, PROTOCOL_QOS)
         self.create_subscription(DockProtocol, '/fleet/dock_protocol', self.on_dock, PROTOCOL_QOS)
         self.create_subscription(FleetEvent, '/fleet/recovery_event', self.on_event, PROTOCOL_QOS)
@@ -168,6 +196,29 @@ class DataCollectionNode(Node):
                     lambda msg, robot_id=robot_id, stage=stage:
                     self.on_pipeline_float(robot_id, stage, msg), qos)
         self.create_timer(1.0, self.publish_pipeline_diagnostics)
+
+    def publish_eta_forecast(self, robot_id, record):
+        try:
+            self.eta_bid_publishers[robot_id].publish(String(data=encode(record)))
+        except (RuntimeError, ValueError):
+            pass  # The bidder independently falls back when delivery fails.
+
+    def on_eta_bid_request(self, msg):
+        try:
+            self.eta_bid_forecasts.request(json.loads(msg.data))
+        except (KeyError, TypeError, ValueError, AttributeError):
+            pass
+
+    def on_eta_bid_freeze(self, msg):
+        try:
+            record = json.loads(msg.data)
+            if record.get('event_type') == 'eta_bid_freeze':
+                self.write_eta_record(record)
+        except (ValueError, AttributeError):
+            pass
+
+    def write_eta_record(self, record):
+        self.write_record({'run_id': self.run_id, **record})
 
     def remember_pipeline(self, robot_id, stage, values):
         """Keep one JSON-safe latest sample for a diagnostic pipeline stage."""
@@ -420,6 +471,11 @@ class DataCollectionNode(Node):
         })
 
     def on_corridor(self, msg):
+        if self.eta is not None:
+            stamp = stamp_seconds(msg.fleet_header.sent_at)
+            self.eta.traffic.append((stamp, msg.fleet_header.robot_id))
+            if self.eta_bid_forecasts is not None:
+                self.eta_bid_forecasts.remember_corridor(stamp, msg.fleet_header.robot_id)
         self.write_record({
             'event_type': 'corridor_protocol',
             'robot_id': msg.fleet_header.robot_id,
@@ -449,7 +505,16 @@ class DataCollectionNode(Node):
             'event': int(msg.event),
         })
 
+    def remember_eta_task(self, task, stamp):
+        if self.eta is not None:
+            self.eta.remember_task(
+                task.task_id, (float(task.pickup.x), float(task.pickup.y)),
+                (float(task.dropoff.x), float(task.dropoff.y)), stamp,
+            )
+
     def on_assignment(self, msg):
+        if msg.active:
+            self.remember_eta_task(msg.task, stamp_seconds(msg.fleet_header.sent_at))
         self.remember_pipeline(msg.owner_robot_id, 'assignment', {
             'task_id': msg.task.task_id,
             'owner_session_id': msg.owner_session_id,
@@ -513,6 +578,7 @@ class DataCollectionNode(Node):
         })
 
     def on_task_announcement(self, msg):
+        self.remember_eta_task(msg.task, stamp_seconds(msg.fleet_header.sent_at))
         key = (msg.fleet_header.robot_id, msg.fleet_header.session_id, msg.fleet_header.sequence_no)
         if key in self.seen_task_announcements:
             return
@@ -534,10 +600,10 @@ class DataCollectionNode(Node):
         try:
             data = json.loads(msg.data)
             key = (data['source_robot_id'], data['source_session_id'], int(data['source_seq']))
+            pickup, dropoff = data['pickup'], data['dropoff']
             if key in self.seen_task_announcements:
                 return
             self.seen_task_announcements.add(key)
-            pickup, dropoff = data['pickup'], data['dropoff']
             self.write_record({
                 'event_type': 'task_announcement', 'task_id': data['task_id'],
                 'source_robot_id': data['source_robot_id'],
@@ -546,7 +612,7 @@ class DataCollectionNode(Node):
                 'dropoff_x': float(dropoff[0]), 'dropoff_y': float(dropoff[1]),
                 'transport': 'shared_standard_message_broadcast',
             })
-        except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+        except (KeyError, IndexError, TypeError, ValueError, OverflowError):
             pass  # Passive recorder: invalid observations cannot affect control.
 
     def on_task_receipt(self, msg):
@@ -574,6 +640,18 @@ class DataCollectionNode(Node):
         if sequence <= self.last_execution_sequences.get(source, -1):
             return
         self.last_execution_sequences[source] = sequence
+        if self.eta is not None and msg.task_id:
+            identity = (
+                msg.task_id, msg.owner_robot_id, msg.owner_session_id,
+                int(msg.assignment_epoch), msg.fleet_header.session_id,
+            )
+            stamp = stamp_seconds(msg.fleet_header.sent_at)
+            if msg.phase == TaskExecutionStatus.EN_ROUTE_PICKUP:
+                self.eta.start(identity, stamp)
+            elif msg.phase == TaskExecutionStatus.COMPLETED:
+                self.eta.finish(identity, stamp, 'completed')
+            elif msg.phase == TaskExecutionStatus.FAILED:
+                self.eta.finish(identity, stamp, 'failed')
         if int(msg.phase) == TaskExecutionStatus.COMPLETED and msg.task_id:
             self.completed_tasks.add(msg.task_id)
         self.remember_pipeline(msg.owner_robot_id, 'execution', {
@@ -648,6 +726,8 @@ class DataCollectionNode(Node):
         })
 
     def destroy_node(self):
+        if self.eta is not None:
+            self.eta.close(now_seconds(self))
         if self.file_handle:
             try:
                 now_epoch = time.time()

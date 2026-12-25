@@ -1,27 +1,44 @@
 # Comprehensive Fleet Implementation Guide & System Specification
 
-This document serves as the **authoritative, definitive source of truth** for the multi-AMR fleet coordination architecture, algorithmic implementations, decision-making pipelines, edge-case resolution protocols, and empirical validation baselines in this repository.
+This guide describes the implemented SIH multi-AMR simulation, its ROS 2 interfaces, and the evidence from recorded runs. The [architecture proposal](Decentralized_Multi_AMR_Fleet_Architecture.md) gives the design goals for physical deployment.
 
-- **Status**: Implemented, verified, and passing all unit and integration test suites.
-- **Simulation Engine**: Kinematic LiDAR Carrier Backend (50 Hz forward integration) coupled with Gazebo Harmonic (5 Hz ray-traced GPU LiDAR rendering).
-- **Physical Standards**: Strict conformity with physical TurtleBot 4 differential-drive kinematics (0.46 m/s nominal/max velocity ceiling, circular footprint radius $r = 0.28\text{ m}$, conservative deceleration envelope $a_{\text{decel}} = 0.8\text{ m/s}^2$).
-- **Coordination Paradigm**: 100% Peer-to-Peer (P2P) decentralized coordination over ROS 2 / DDS with zero single points of failure.
+- **Fleet coordination** runs per robot under namespaces such as `/robot_1`. CBBA allocates tasks, CO-WHCA* plans with space-time reservations, a distributed corridor mutex guards narrow aisles, and ORCA and the local safety supervisor shape velocity commands.
+- **Shared simulation services** include the Gazebo server, the kinematic carrier, the Zenoh router, the task source, and telemetry. The one-host demo depends on these services. Robot coordination decisions remain in the per-robot agents.
+- **Current desktop run** uses ROS 2 Jazzy, Gazebo Harmonic with Ogre2, and the kinematic LiDAR carrier. The desktop runner defaults to four AMRs, Zenoh, and a 0.46 m/s tracking profile. The ARM64 VMware configuration uses Ubuntu 24.04 and Gazebo Sim 8.16.0.
+
+### Start here
+
+The workspace needs the SIH overlay and the companion `warehouse_world_custom` directory under `~/amr_ws/src`. The fleet launcher uses `warehouse_world_custom/worlds/small_warehouse/warehouse_clean.sdf` and reads robot poses from `~/.config/sih_amr_poses.env`. For a new setup, see [one-time build and setup](README.md#one-time-build--setup). Keep any existing pose file to preserve calibrated dock starts.
+
+To run the desktop dashboard and Gazebo GUI on the ARM64 VMware system:
+
+```bash
+SIH_NVIDIA_OFFLOAD=0 python3 ~/amr_ws/src/SIH/scripts/run_desktop_data_collection.py --gui
+```
+
+The desktop runner starts one 12-task run by default. It enables random tasks, telemetry recording, and the temporary obstacle spawner. It starts headless when `--gui` is omitted. `SIH_NVIDIA_OFFLOAD=0` clears the runner's NVIDIA-specific overrides for VMware. Use `--dds` when the run should use Cyclone DDS.
+
+The launcher starts the clock bridge and carrier, then spawns robots sequentially. Each robot must pass entity, interface, and Gazebo position/yaw checks before the desktop runner's three-second settling pause. The launcher rechecks every dock pose before starting the fleet nodes. The first desktop run uses ROS domain `11` and subsequent runs use `10 + (run_index % 40)`. Use the domain printed by the runner when inspecting ROS topics. The separate `launch_four_lite.sh` workflow uses the minimal TurtleBot launch path, defaults to Cyclone DDS and domain `42`, and has a 20-second settle default.
 
 ---
-ok so the columns of single baseline run and 2 baseline runs were colleted long long ago when our system wasnt as refined. now (in the 40run/1000task column) it has stabilized alot more as compared to those run.
-## 1. Verified Baseline & Empirical Validation Results
 
-### 1.1 Executive Performance Summary
-The fleet architecture achieves **zero inter-robot collisions** and **zero static obstacle collisions** across extensive multi-work-cycle benchmark runs in Gazebo Harmonic. Decoupling physics contact dynamics into a deterministic 50 Hz kinematic carrier engine while retaining 5 Hz ray-traced LiDAR sensing in Gazebo Harmonic eliminates wheel slip and physics simulation jitter while preserving strict sensor-based safety validation.
+## 1. Recorded Validation
 
-Below is an empirical analysis across the **last 40 full benchmark runs** (comprising **988 completed tasks** and **685,115 high-rate pose samples** across 4 active AMRs), evaluated alongside standard 2-cycle baseline comparisons.
+### 1.1 ARM64 VMware GUI run
 
+The user-operated desktop run on **2026-12-25** used commit `f7d3cbf`, four AMRs, Zenoh on domain 11, the kinematic LiDAR carrier, and Ogre2. All four robots passed their initial checks within 29 seconds. The launcher reverified their dock poses before the fleet started at about 32 seconds.
 
----
+- **Task progress:** 10 of 12 target tasks completed before the launch exited with status 130. Telemetry recorded zero task failures and valid localization for each robot in its final sample. Robot 2 completed two stall-recovery retreats.
+- **Timing:** robot-state samples span about 23 minutes 41 seconds of wall time and 25 minutes 59 seconds of simulation time, or about 1.10× average RTF.
+- **Runtime observations:** Gazebo emitted VMware 3D and EGL warnings while the GUI remained usable in the operator's visual check. The final periodic carrier report showed 97.7% successful pose requests. The 12-task cycle and collision metrics still require a complete ARM64 run and a dedicated telemetry audit.
 
-### 1.2 End-to-End Multi-Run Validation Results
+Run records are under `~/amr_ws/log/sih_data_collection/desktop_data_collection_20261225_144538/desktop_run_001_20261225_144538/`.
 
-The table below presents the quantitative audit of the multi-AMR fleet across 40 full runs at the certified **0.46 m/s** speed profile:
+The next sections retain the previously reported AMD64 benchmark figures. The one- and two-run baselines predate the 40-run campaign. The tables describe those historical samples and hardware.
+
+### 1.2 Historical AMD64 Multi-Run Results
+
+The historical tables report a one-run baseline, a two-run baseline, and a 40-run AMD64 campaign at the **0.46 m/s** speed profile. The 40-run campaign reported **988 completed tasks** and **685,115 pose samples**.
 
 | Measurement Metric | Single-Run Baseline (20 tasks) | 2-Cycle Baseline (40 tasks) | **40-Run Fleet Benchmark (988 tasks)** |
 |---|---|---|---|
@@ -38,26 +55,23 @@ The table below presents the quantitative audit of the multi-AMR fleet across 40
 | **Maximum Pose Discrepancy** | 24.81 cm | 24.81 cm | **13.80 cm** |
 | **Samples within 5 cm Error** | 97.07% | 96.92% | **93.54%** |
 | **Samples within 10 cm Error** | 99.62% | 99.64% | **99.99%** |
-| **Samples within 15 cm Error** | 100.0% | 100.0% | **100.00%** |
+| **Samples within 15 cm Error** | — | — | **100.00%** |
 | **Total Pose Samples Evaluated** | 19,250 | 38,519 | **685,115 Samples** |
 
 ---
 
 ### 1.3 Pose Stability & Quarterly Drift Analysis (685,115 Samples)
 
-To empirically prove that odometry integration and dock resets prevent accumulating spatial divergence over long operational durations, all 685,115 pose samples across the 40 runs were divided into four sequential chronological quarters:
+The historical audit grouped 685,115 pose samples across 40 runs into four chronological quarters to assess whether map-to-Gazebo pose error increased during the runs:
 
 | Temporal Quarter | Evaluated Samples ($N$) | Mean Pose Error | Stability Assessment |
 |---|---|---|---|
 | **Quarter 1 (Q1: 0% – 25% run time)** | 171,267 samples | **2.50 cm** | Baseline reference from initial departure |
 | **Quarter 2 (Q2: 25% – 50% run time)** | 171,283 samples | **2.41 cm** | Fully stable across active task cycles |
 | **Quarter 3 (Q3: 50% – 75% run time)** | 171,274 samples | **2.33 cm** | Stable, slight error reduction from dock alignments |
-| **Quarter 4 (Q4: 75% – 100% run time)** | 171,291 samples | **2.37 cm** | **Zero cumulative drift** ($\Delta < 0.13\text{ cm}$ across all quarters) |
+| **Quarter 4 (Q4: 75% – 100% run time)** | 171,291 samples | **2.37 cm** | 0.13 cm below the first-quarter mean |
 
-**Key Takeaways**:
-1. **Zero Accumulative Divergence**: The mean error in Q4 (2.37 cm) is virtually identical to Q1 (2.50 cm), proving that the docking anchor transform calibration in `localization_node.py` completely eliminates dead-reckoning drift over arbitrary operational durations.
-2. **Strict Operational Bounding**: 99.99% of all 685,115 samples remained within $\le 10\text{ cm}$ error, well within the 35 cm operational corridor safety margin.
-3. **Transient Angular Latency**: Maximum discrepancies ($< 13.80\text{ cm}$) are strictly momentary Gazebo transport latencies during in-place differential pivots, resolving immediately upon linear translation.
+Mean pose error stayed between 2.33 cm and 2.50 cm across the four reported quarters. The audit reported 99.99% of samples within 10 cm. Dock-confirmed anchors reset the odometry-to-map transform; the stability figures describe the sampled runs.
 
 ---
 
@@ -95,7 +109,7 @@ The following metrics quantify kinematics, task execution durations, and wall-ti
 ## 2. Operating Envelope & Warehouse Geometry
 
 ### 2.1 Velocity Profiles (`velocity_profiles.py`)
-Fleet motion strictly adheres to certified hardware velocity profiles matching the physical TurtleBot 4 differential-drive platform:
+The repository labels its velocity profiles for TurtleBot 4 physical fidelity or synthetic simulation use. These labels describe the software configuration.
 
 ```python
 PROFILES = {
@@ -111,17 +125,19 @@ PROFILES = {
 - **AMR Planning Footprint**: Circular diameter **0.56 m** (radius $r = 0.28\text{ m}$; physical carrier collision radius $r_{\text{carrier}} = 0.17\text{ m}$).
 - **Narrow Storage Aisles**: Width = **1.1554 m**.
   - Side clearance for 0.56 m footprint: $(1.1554 - 0.56) / 2 = \mathbf{0.2977\text{ m}}$ on each side.
-  - Aisle passage rule: Strictly **single-AMR occupancy**. Two AMRs cannot pass side-by-side without entering collision envelopes. Single-lane mutual exclusion is mandatory.
+  - Aisle passage rule: Strictly **single-AMR occupancy**. The configured corridor policy admits one AMR at a time to those protected aisles.
 - **Main Highway Corridors**: Width = **3.0 m to 4.5 m**, permitting multi-lane bidirectional traffic governed by 4D space-time reservations (WHCA*) and reciprocal velocity obstacles (ORCA).
 
 ### 2.3 Dynamic Time-Space Slot Duration
-WHCA* dynamically computes time-space reservation slot durations ($\Delta t$) from the configured tracking speed:
+The reservation manager derives trajectory-intent slot durations ($\Delta t$) from the configured tracking speed:
 $$\Delta t = \frac{\text{cell\_size}}{\text{tracking\_speed}} = \frac{0.5\text{ m}}{0.46\text{ m/s}} \approx 1.087\text{ seconds}$$
-This ensures that a 1-cell spatial reservation corresponds exactly to the physical time required for an AMR to traverse that cell.
+This maps one grid step to its nominal travel time at the configured tracking speed. Turning, safety limits, and waits can make physical traversal take longer.
 
 ---
 
 ## 3. End-to-End Decentralized System Architecture
+
+`sih_amr_interfaces` defines the messages and services; `sih_amr_fleet` contains the nodes, launch files, maps and scenarios. `fleet.launch.py` starts a consolidated `robot_agent_process` for each robot, and the carrier spawn launch brings up that robot's localization and sensor interfaces. Gazebo publishes simulated LiDAR through `ros_gz_bridge`. The shared carrier consumes safety-approved velocities and publishes odometry and benchmark pose telemetry. The dashboard and JSONL logger observe the fleet. Live route and safety decisions use robot state, peer intents, and sensor data.
 
 ```text
 +-------------------------------------------------------------------------------------------------------+
@@ -146,9 +162,9 @@ This ensures that a 1-cell spatial reservation corresponds exactly to the physic
 |        |                               Anti-Stall Detection & Reverse Retreat Recovery                |
 |        v (cmd_vel_desired)                                                                            |
 |  [orca_node] ------------------------> Reciprocal Velocity Obstacles (RVO/ORCA)                       |
-|        |                               2D CPA, Kalman Variance Inflation, 50/50 Reciprocal Yield      |
+|        |                               2D CPA, Uncertainty Inflation, Priority-Aware Yield      |
 |        v (cmd_vel_candidate)                                                                          |
-|  [safety_supervisor_node] -----------> 40 Hz Authoritative Hardware Safety Arbiter                    |
+|  [safety_supervisor_node] -----------> 10 Hz Local Velocity Safety Arbiter                    |
 |        |                               Directional LiDAR Sector Guard, Hard Braking Envelope, E-Stop   |
 |        v (safety-approved /{rid}/cmd_vel)                                                             |
 +--------|----------------------------------------------------------------------------------------------+
@@ -171,68 +187,41 @@ This ensures that a 1-cell spatial reservation corresponds exactly to the physic
 ```
 
 ### 3.1 Dual-Path Transport Pattern (Typed Fleet Topics + Robot Inboxes)
-To eliminate asymmetric DDS/Zenoh graph discovery drops in dense multi-process environments, all core consensus protocols implement dual-path delivery:
+Task announcements and CBBA consensus use two delivery paths to reduce the impact of missed messages:
 1. **Public Typed Topic**: Standard ROS 2 custom message topic (e.g. `/fleet/task_consensus`, `/fleet/task_announcement`) for broadcast auditing and telemetry.
 2. **Private JSON Inboxes**: Dedicated, point-to-point standard string inboxes (e.g. `/{rid}/consensus_inbox`, `/{rid}/task_inbox`) fanning out verified JSON payloads directly to specific participants.
 
-### 3.2 High-Throughput Middleware Architecture: Eclipse Zenoh (`rmw_zenoh_cpp`) with DDS Backup
-The multi-AMR communication layer operates on **Eclipse Zenoh** as the primary ROS 2 middleware implementation (`rmw_zenoh_cpp`), while maintaining full dual-stack backward compatibility with **Cyclone DDS** (`rmw_cyclonedds_cpp`):
+### 3.2 ROS 2 Middleware and Localhost Topology
 
-```text
-+-------------------------------------------------------------------------------------------------------+
-|                                    COMMUNICATION MIDDLEWARE LAYER                                     |
-|                                                                                                       |
-|  [60+ ROS 2 Fleet Endpoints] (CBBA, WHCA*, ORCA, Safety Supervisor, Costmaps, Bridges)                |
-|         │                                                                                             |
-|         ▼                                                                                             |
-|  ┌─────────────────────────────────────────────────────────────────────────────────────────────────┐  |
-|  │ Primary: Eclipse Zenoh (`rmw_zenoh_cpp`) with Localhost Router Daemon (`rmw_zenohd`)            │  |
-|  │  - Topology: Pure localhost router-client (`tcp/localhost:7447`), listen endpoints: []          │  |
-|  │  - Zero Discovery Storms: O(N) client registration replaces O(N^2) peer-to-peer multicast SPDP │  |
-|  │  - Ultra-Compact Framing: 4-6 byte wire headers (75% bandwidth reduction vs 24-40 byte RTPS)    │  |
-|  │  - Zero Multicast Drops: Runs on TCP unicast; immune to 802.11 Wi-Fi multicast degradation      │  |
-|  └─────────────────────────────────────────────────────────────────────────────────────────────────┘  |
-|         │                                                                                             |
-|         ▼ (Fallback Option via --dds Flag)                                                            |
-|  ┌─────────────────────────────────────────────────────────────────────────────────────────────────┐  |
-|  │ Backup: Cyclone DDS (`rmw_cyclonedds_cpp`)                                                      │  |
-|  │  - Preserved config: cyclonedds.xml with <MaxAutoParticipantIndex>250</MaxAutoParticipantIndex> │  |
-|  │  - Invoked automatically whenever `--dds` is passed to data collection or test scripts         │  |
-|  └─────────────────────────────────────────────────────────────────────────────────────────────────┘  |
-+-------------------------------------------------------------------------------------------------------+
-```
+The desktop and laptop data-collection runners select `rmw_zenoh_cpp` by default. The launch script starts `rmw_zenohd` when a router process is absent. The [Zenoh session config](src/sih_amr_fleet/config/zenoh_session_config.json5) runs sessions in peer mode. They connect to `tcp/localhost:7447` and listen on ephemeral localhost ports (`tcp/localhost:0`). Multicast scouting and shared memory are disabled; gossip, timestamping, and unicast QoS are enabled. These settings scope the documented workflow to one host.
 
-1. **Elimination of Discovery Storms ($O(N)$ vs $O(N^2)$)**:
-   - With 4 AMRs and ~15 nodes per robot plus coordinators and Gazebo bridges, over 60 ROS 2 DomainParticipants execute simultaneously. Under standard DDS RTPS discovery, all 60 participants flood the network trying to discover each other ($60 \times 60 \approx 3,600$ endpoint matches).
-   - Zenoh routes all traffic through `rmw_zenohd` on `tcp/localhost:7447`. Each node registers linearly ($O(N)$), eliminating discovery storms and socket exhaustion.
-2. **QoS Latching & Durability Compliance**:
-   - `zenoh_session_config.json5` enforces `timestamping: { enabled: true }` and disables conflicting `lowlatency` flags, guaranteeing that `TRANSIENT_LOCAL` topics (such as `/robot_N/robot_description` and `cmd_vel` stop latches) are reliably queryable by late-joining nodes like `ros_gz_sim create`.
-3. **Deterministic Backup Switching**:
-   - Both `run_desktop_data_collection.py` and `run_laptop_data_collection.py` default to `rmw_zenoh_cpp`. Passing `--dds` instantly re-routes the entire fleet through `rmw_cyclonedds_cpp` with zero code modifications.
+`--dds` selects `rmw_cyclonedds_cpp` and the [Cyclone DDS profile](src/sih_amr_fleet/config/cyclonedds.xml). The fleet shell launcher also supports explicit `SIH_RMW_IMPLEMENTATION` selection, including Fast DDS with UDPv4 or its supplied profile. All participants in a run need the same middleware and ROS domain.
 
 ---
 
 ## 4. Node Specifications & Communication Contracts
 
+This table lists the main interfaces and nominal callback schedules. Relative topic names resolve within the robot namespace. Transport and callback timing can vary under load.
+
 | Node | Input Topics | Output Topics | Rate / Trigger | Primary Responsibility |
 |---|---|---|---|---|
 | `kinematic_carrier_node` | `/{rid}/cmd_vel`, `/clock` | `/{rid}/odom`, `/fleet/dock_protocol`, `/simulation/true_pose` | 50 Hz | Deterministic forward kinematic integration, swept-footprint collision gate, Gazebo carrier model pose updates. |
-| `localization_node` | `/{rid}/odom`, `/fleet/dock_protocol` | `/{rid}/state`, `/fleet/robot_state`, `amcl_pose` | 50 Hz | Maps raw odometry into global `map` frame; transforms body twists to map velocities; resets frame origin on dock confirmation. |
-| `local_costmap_node` | `/{rid}/scan` | `local_costmap`, `nearest_obstacle_m` | 10 Hz | Maintains 2D robot-centric occupancy grid and nearest-obstacle distance from ray-traced LiDAR returns. |
-| `blockage_detector_node` | `/{rid}/state`, `local_costmap`, `/fleet/robot_state` | `/fleet/blockage_observation` | 10 Hz | Detects persistent dynamic obstacles ($\ge 5$ frames); filters static shelves, walls, docks, and peer robot halos. |
+| `localization_node` | `/{rid}/odom`, `/fleet/dock_protocol` | `/{rid}/state`, `/fleet/robot_state`, `amcl_pose` | On odometry input | Maps raw odometry into global `map` frame; transforms body twists to map velocities; resets frame origin on dock confirmation. |
+| `local_costmap_node` | `/{rid}/scan` | `local_costmap`, `nearest_obstacle_m` | On LiDAR input | Maintains 2D robot-centric occupancy grid and nearest-obstacle distance from ray-traced LiDAR returns. |
+| `blockage_detector_node` | `/{rid}/state`, `local_costmap`, `/fleet/robot_state` | `/fleet/blockage_observation` | On local costmap input | Detects persistent dynamic obstacles ($\ge 5$ frames); filters static shelves, walls, docks, and peer robot halos. |
 | `peer_tracker_node` | `/fleet/robot_state` | `peer_tracks` | 5 Hz (update on rx) | Tracks peer poses/velocities using constant-velocity Kalman filters; grows covariance trace under packet loss. |
 | `health_node` | `peer_tracks`, `/fleet/safety_state`, `charging/battery_percent` | `/fleet/health`, `status` | 2 Hz | Evaluates peer communication leases, monitors hardware health, and broadcasts fleet liveliness heartbeats. |
 | `cbba_node` | `/fleet/task_announcement`, `/{rid}/task_inbox`, `/fleet/task_consensus`, `/{rid}/consensus_inbox`, `state`, `/fleet/task_execution_status`, `/fleet/health` | `/fleet/task_consensus`, `/{rid}/consensus_inbox`, `task_assignment`, `/fleet/task_receipt` | 2 Hz (timer) + Event | Executes two-phase decentralized CBBA task allocation (BID + CLAIM quorum) with auction value freezing and capacity-one gating. |
 | `task_execution_node` | `task_assignment`, `state`, `charging/low_battery` | `/fleet/task_execution_status`, `task_execution_status`, `docking/need_dock` | 10 Hz | Manages multi-stage task lifecycle transitions (`EN_ROUTE_PICKUP` $\rightarrow$ `PICKUP_WAIT` $\rightarrow$ `EN_ROUTE_DROPOFF` $\rightarrow$ `DROPOFF_WAIT` $\rightarrow$ `COMPLETED`). |
 | `whca_planner_node` | `state`, `task_assignment`, `task_execution_status`, `/fleet/trajectory_intent`, `/fleet/blockage_observation`, `/fleet/corridor_protocol`, `docking/target` | `planned_route`, `path` | 1 Hz | Generates 12-slot rolling horizon Space-Time A* routes using reverse-BFS heuristic, reservation avoidance, and start-cell snapping. |
-| `reservation_manager_node`| `planned_route` | `/fleet/trajectory_intent` | On new plan | Broadcasts space-time cell reservations with TTL to coordinate multi-AMR route intents across the fleet. |
+| `reservation_manager_node`| `planned_route` | `/fleet/trajectory_intent` | 0.75 s timer | Broadcasts reservations while the current route remains feasible and unexpired. Each intent has a 1.5 s TTL. |
 | `corridor_mutex_node` | `planned_route`, `state`, `/fleet/corridor_protocol`, `entrance_clear`, `peer_tracks`, `/fleet/health` | `/fleet/corridor_protocol`, `corridor_motion_allowed`, `corridor_speed_cap`, `corridor_protected` | 10 Hz | Implements Ricart–Agrawala distributed mutual exclusion with Lamport logical clocks for narrow single-lane aisle access. |
 | `path_follower_node` | `state`, `planned_route`, `corridor_motion_allowed`, `corridor_speed_cap`, `corridor_protected`, `/fleet/safety_state`, `/fleet/task_execution_status`, `nearest_obstacle_m`, `reverse_clearance_m`, `docking/target` | `cmd_vel_desired`, `/fleet/recovery_event` | 10 Hz | Lookahead waypoint guidance, in-place rotation gating, arrival deceleration ramps, stall detection, and reverse retreat recovery. |
 | `orca_node` | `state`, `cmd_vel_desired`, `peer_tracks` | `cmd_vel_candidate` | 10 Hz | Optimal Reciprocal Collision Avoidance (ORCA) approximation with 2D CPA calculation and Kalman covariance radius inflation. |
-| `safety_supervisor_node` | `state`, `scan`, `cmd_vel_candidate`, `emergency_stop` | `cmd_vel`, `/fleet/safety_state`, `entrance_clear`, `reverse_clearance_m` | 10 Hz (40 Hz capable) | Final authoritative hardware arbiter enforcing directional LiDAR cone safety, dynamic braking distance, and E-stop overrides. |
+| `safety_supervisor_node` | `state`, `scan`, `cmd_vel_candidate`, `emergency_stop` | `cmd_vel`, `/fleet/safety_state`, `entrance_clear`, `reverse_clearance_m` | 10 Hz | Final local velocity arbiter enforcing directional LiDAR cone safety, dynamic braking distance, and E-stop overrides. |
 | `charging_pad_node` | `odom`, `/fleet/dock_protocol` | `charging/is_docked`, `charging/battery_percent`, `charging/low_battery`, `charging/battery_state`, `charging/docking_status`, `/fleet/dock_protocol` | 5 Hz | Evaluates dock entry alignment, simulates battery charge/discharge dynamics, and emits confirmed dock anchors. |
 | `docking_coordinator_node` | `/fleet/dock_protocol`, `docking/need_dock`, `/fleet/robot_state` | `/fleet/dock_protocol`, `docking/target`, `docking/final_active` | 10 Hz | Decentralized dock resource arbitration using replicated Lamport lease tables (`DockLeaseTable`). |
-| `data_collection_node` | All `/fleet/*` topics, `/{rid}/*` internal topics, Gazebo ground truth | `fleet_telemetry.jsonl` | Event-driven + 1 Hz pipeline | Non-blocking passive telemetry logger recording structured JSONL events and exporting ML datasets. |
+| `data_collection_node` | Selected fleet and per-robot topics, ROS logs, and Gazebo pose data | `fleet_telemetry.jsonl` | Event-driven + 1 Hz diagnostics timer | Records structured JSONL for post-run analysis and dataset export. |
 
 ---
 
@@ -255,13 +244,12 @@ $$\text{final\_bid} = \text{calculated\_bid} + \text{BUSY\_BID\_FLOOR} \quad (\t
 
 #### B. Auction Epoch & Value Freezing
 To prevent moving AMRs from changing their bids mid-auction (which destroys consensus convergence):
-- `freeze_auction_value(cache, task_id, value)` signs and freezes the initial bid value for the duration of the auction epoch.
-- Bids and winner claims are immutable until the task is completed or the epoch is explicitly incremented.
+- `freeze_auction_value(cache, task_id, value)` caches the initial bid value for the current auction. The node can invalidate cached values as auction or owner state changes.
 
 #### C. Two-Phase Quorum Protocol
 1. **Phase 1 (BID Broadcast)**: Every participant publishes its own bid:
    $$\text{TaskConsensus}(\text{event}=\text{BID}, \text{winner}=\text{self\_id}, \text{bid}=\text{own\_bid}, \text{epoch}=1)$$
-2. **Settling Window ($2.0\text{ s}$)**: The auction waits for `consensus_settle_s = 2.0s` to ensure that bids from all $N$ active robots arrive over DDS.
+2. **Settling Window ($2.0\text{ s}$)**: The auction waits for `consensus_settle_s = 2.0s` to allow bids to arrive before evaluating claims. Expected participants must still satisfy the commit checks.
 3. **Phase 2 (CLAIM Derivation & Broadcast)**:
    - Replicas independently filter candidate bids ($\text{bid} < \text{BUSY\_BID\_FLOOR}$).
    - The winner is derived deterministically:
@@ -289,7 +277,7 @@ To prevent moving AMRs from changing their bids mid-auction (which destroys cons
 
 ##### Scenario 2: Tie-Breaking Under Identical Travel Distance
 - **Setup**: Two AMRs (AMR2 and AMR3) are positioned at equidistant symmetric locations from task `T2` ($\text{bid} = 45.00$).
-- **Resolution**: `min(candidates, key=lambda v: (v.winning_bid, v.winner_robot_id))` evaluates the lexicographical robot ID. AMR2 is selected by all replicas deterministically. Zero split-brain occurs.
+- **Resolution**: `min(candidates, key=lambda v: (v.winning_bid, v.winner_robot_id))` evaluates the lexicographical robot ID. Replicas with the same candidate set select AMR2, and the claim quorum controls when it can commit.
 
 ##### Scenario 3: Busy Fleet Participation
 - **Setup**: AMR1 is executing `T1`. Task `T2` is announced.
@@ -301,7 +289,7 @@ To prevent moving AMRs from changing their bids mid-auction (which destroys cons
 ### 5.2 Conflict-Oriented 4D Space-Time Path Planning: CO-WHCA* (`whca_planner_node.py`, `algorithms.py`)
 
 #### A. State Space & Search Formulation
-- **Search Space**: 4D state tuple $(x, y, t)$, where $(x, y)$ are grid coordinates on the 0.5 m grid and $t \in [0, \text{horizon}]$ ($\text{horizon} = 12\text{ slots} \approx 13.04\text{ s}$).
+- **Search Space**: Time-expanded grid state $(x, y, t)$, where $(x, y)$ are grid coordinates on the 0.5 m grid and $t \in [0, \text{horizon}]$ ($\text{horizon} = 12\text{ slots} \approx 13.04\text{ s}$).
 - **Valid Actions**: Cardinal translations $\{(\pm 1, 0), (0, \pm 1)\}$ and stationary wait $(0, 0)$ at time $t+1$.
 
 #### B. Reverse-BFS / Dijkstra Distance Heuristic
@@ -336,7 +324,7 @@ When a winning peer trajectory is identified, CO-WHCA* injects localized tempora
 
 #### F. Dynamic Space-Time Conflict Resolution & Boundary Snapping
 - **Cell Reservations**: A candidate transition to $(x, y, t+1)$ is rejected if $(x, y, t+1)$ is reserved by a peer AMR or falls within the peer's Chebyshev reservation buffer ($\text{buffer} = 3\text{ cells}$).
-- **Stationary Peer Horizon Extrusion**: If peer tracking indicates a peer AMR has been stationary for $\ge 1.0\text{ s}$, its cell $(x_p, y_p)$ is reserved across **all 12 time slots** ($t \in [0, 11]$).
+- **Stationary Peer Horizon Extrusion**: A peer seen within the last 3 seconds and tracked as stationary for at least 1 second gets a reservation at its current cell for up to 12 slots.
 - **Start Cell Boundary Snapping**: If continuous localization places an AMR slightly inside a shelf boundary cell due to quantization, WHCA* snaps the start search cell to the nearest free cardinal neighbour, preventing permanent startup plan infeasibility.
 
 #### G. Concrete Scenario Walkthroughs
@@ -354,7 +342,7 @@ When a winning peer trajectory is identified, CO-WHCA* injects localized tempora
 ##### Scenario 3: Boxed-In Aisle Exit (Anti-Deadlock Priority Inversion)
 - **Setup**: AMR3 is leaving an aisle with a wall 0.8 m behind it ($d_{\text{rear}} = 0.8\text{ m} < 2.5\text{ m}$). AMR2 approaches the aisle junction from the open main cross-aisle ($d_{\text{rear}} = 8.0\text{ m}$, $N_{\text{lateral}} = 3$).
 - **Planning**: Static priority would force lower-priority AMR3 to yield and reverse. Under CO-WHCA*, AMR3's resolvability drops to $-670.0$, elevating its priority to 150. AMR2's resolvability is $+89.0$ (Priority 100).
-- **Execution**: Priority inverts. AMR2 yields and pauses at the cross-aisle entrance, allowing AMR3 to exit cleanly into open space before AMR2 proceeds. Zero deadlock.
+- **Execution**: Priority inverts. AMR2 yields and pauses at the cross-aisle entrance, allowing AMR3 to exit cleanly into open space before AMR2 proceeds.
 
 ---
 
@@ -414,7 +402,7 @@ Warehouse storage aisles (1.1554 m wide) cannot accommodate two AMRs simultaneou
 #### B. Sub-Cell Centred Waypoint Overrides
 Discrete 0.5 m grid cells cannot represent 1.1554 m aisle centrelines exactly. `lane_waypoint_overrides()` snaps waypoints in narrow aisles to the exact physical centreline:
 $$y_{\text{waypoint}} = \frac{y_{\text{shelf\_lower}} + y_{\text{shelf\_upper}}}{2}$$
-This guarantees equal $0.2977\text{ m}$ clearance on both sides of the AMR.
+At the exact aisle centre, a 0.56 m footprint has a nominal 0.2977 m clearance on either side.
 
 #### C. Stall Detection & Reverse Retreat Recovery
 When unforeseen dynamic encounters or symmetric head-on standoffs occur:
@@ -425,7 +413,7 @@ When unforeseen dynamic encounters or symmetric head-on standoffs occur:
 3. **Recovery State Machine**:
    - `IDLE`: Normal operation.
    - `VERIFY`: Verifies rear clearance (`reverse_clearance_m > 2.5m`) via LiDAR for 0.5s.
-   - `REVERSING`: Translates backward at $v_x = -0.20\text{ m/s}$ for $2.0\text{ m}$ distance.
+   - `REVERSING`: Commands $-0.20\text{ m/s}$ with a 2.0 m target. It can stand down early after at least 1.0 m if every fresh tracked peer is at least 2.5 m away.
    - `STAND_DOWN`: Stops ($v=0, \omega=0$) and waits up to $8.0\text{ s}$ until the forward peer clears the front sector ($> 3.2\text{ m}$ distance or passes by).
    - Route reset: Clears `self.route = None`, prompting WHCA* to compute a fresh, unblocked trajectory.
 
@@ -441,25 +429,23 @@ If closing rate $> 0$:
 $$t_{\text{cpa}} = \frac{\text{closing\_rate}}{\|\mathbf{v}_{\text{rel}}\|^2}, \quad t^* = \max(0.0, \min(t_{\text{cpa}}, \tau)) \quad (\tau = 1.5\text{ s})$$
 $$\mathbf{d}_{\text{min}} = \|\mathbf{p}_{\text{rel}} + t^* \mathbf{v}_{\text{rel}}\|$$
 
-#### B. Kalman Uncertainty Inflation & Reciprocal Yielding
-$$\text{effective\_radius} = r_{\text{self}} + r_{\text{peer}} + 2.0 \sqrt{\text{covariance\_trace}}$$
-If $\mathbf{d}_{\text{min}} < 2.0 \times \text{effective\_radius}$:
-$$\text{overlap} = 2.0 \times \text{effective\_radius} - \mathbf{d}_{\text{min}}$$
-$$\mathbf{u}_{\text{push}} = \frac{\text{overlap}}{\max(t^*, 0.2)} \times \frac{\mathbf{p}_{\text{rel}} + t^* \mathbf{v}_{\text{rel}}}{\mathbf{d}_{\text{min}}}$$
-$$\text{yield\_factor} = \begin{cases} 1.0 & \text{if peer is stationary } (v_{\text{peer}} < 0.05\text{ m/s}) \\ 0.5 & \text{if peer is moving (reciprocal 50/50 sharing)} \end{cases}$$
-$$\mathbf{v}_{\text{candidate}} = \mathbf{v}_{\text{desired}} - \text{yield\_factor} \times \mathbf{u}_{\text{push}}$$
+#### B. Uncertainty Inflation & Priority-Aware Yielding
+
+`orca_node.py` passes the configured robot radius (default 0.35 m) and a peer inflation of `2 * sqrt(max(covariance_trace, 0))` to `avoidance_velocity()`. The function checks the projected separation against twice the sum of the configured radius and peer inflation. A moving robot takes the full adjustment for a stationary peer. Moving peers with equal priority split the adjustment 50/50. For unequal priorities, the lower-priority robot takes the full adjustment and the higher-priority robot holds its preferred velocity in that encounter. The local safety supervisor still evaluates the resulting command.
 
 ---
 
-### 5.6 Authoritative Hardware Safety Supervisor (`safety_supervisor_node.py`)
+### 5.6 Local Safety Supervisor (`safety_supervisor_node.py`)
 
 #### A. Directional LiDAR Sector Evaluation
 - **LiDAR Yaw Offset**: Accommodates TurtleBot 4 LiDAR mounting yaw ($+\pi/2\text{ rad}$ relative to `base_link`).
-- **Forward Cone**: Evaluates scan returns within a 30° half-angle ($\theta \in [-\pi/6, +\pi/6]$) strictly in the commanded direction of travel. Side returns from shelves 30 cm away do not trigger false emergency stops.
+- **Directional cone**: Evaluates scan returns in a 30° half-angle sector centered on the commanded direction of travel, forward or reverse, after applying the LiDAR yaw offset.
 
 #### B. Dynamic Braking Envelope
-$$d_{\text{braking}} = \frac{v_{\text{measured}}^2}{2 a_{\text{decel}}} + d_{\text{margin}} \quad (a_{\text{decel}} = 0.8\text{ m/s}^2, d_{\text{margin}} = 0.25\text{ m})$$
+$$d_{\text{braking}} = \frac{v_{\text{measured}}^2}{2 a_{\text{decel}}} + d_{\text{margin}} \quad (a_{\text{decel}} = 0.8\text{ m/s}^2, d_{\text{margin}} = 0.25\text{ m}\text{ as node defaults})$$
 $$v_{\text{safe}} = \sqrt{2 a_{\text{decel}} \max(0.0, d_{\text{clearance}} - d_{\text{margin}})}$$
+
+`fleet.launch.py` supplies simulation overrides of 60.0 m/s² deceleration and a 0.10 m margin to the consolidated robot process. Check the running node parameters when comparing profiles. These launch values describe simulation tuning.
 
 #### C. Decision States
 1. **`STOP` ($v=0, \omega=0$)**: Triggered immediately if:
@@ -496,7 +482,7 @@ $$v_{\text{safe}} = \sqrt{2 a_{\text{decel}} \max(0.0, d_{\text{clearance}} - d_
 | Edge Case / Problem Scenario | Root Cause | System Layer Responsible | Algorithmic Resolution Strategy |
 |---|---|---|---|
 | **Head-on encounter in narrow single-lane aisle** | Two AMRs attempting simultaneous transit in a 1.1554 m wide aisle. | `corridor_mutex_node.py` | Strict Ricart–Agrawala mutual exclusion with Lamport timestamp ordering. Lower $(C_i, i)$ wins exclusive access; the contending AMR holds outside the entrance with speed cap = 0.0 m/s. |
-| **Symmetric stall / face-off in open cross-aisle** | Both AMRs stop in front of each other; ORCA velocities cancel out. | `path_follower_node.py` | 2.5s stall detector triggers. The lower robot ID executes reverse retreat ($2.0\text{ m}$ at $0.20\text{ m/s}$), enters `STAND_DOWN` until peer clears forward cone, and triggers WHCA* replanning. |
+| **Symmetric stall / face-off in open cross-aisle** | Both AMRs stop in front of each other; ORCA velocities cancel out. | `path_follower_node.py` | 2.5s stall detector triggers. The recovery policy chooses a yielder, checks rear clearance, then requests a retreat at 0.20 m/s with a 2.0 m target and an early stop when clearance permits. Stand-down precedes replanning. |
 | **AMR exiting corridor vs peer waiting outside** | AMR inside aisle meets AMR waiting at aisle mouth. | `algorithms.py`, `path_follower_node.py` | `recovery_yield_priority` gives absolute right-of-way to the AMR inside the protected corridor. The outside waiting peer yields and retreats if stalled. |
 | **Concave shelf dead-end entrapment** | Rolling horizon planner getting stuck in local minima around shelf rows. | `algorithms.py` (`whca_star`) | Reverse-BFS obstacle-aware Dijkstra heuristic precomputes true topological grid distance from goal, guiding WHCA* around shelf rows without cul-de-sac oscillations. |
 | **Shelf edge clipping during 90° turns** | Differential drive translating before completing orientation alignment. | `path_follower_node.py` | In-place rotation gate ($|\Delta \theta| \ge 0.40\text{ rad}$) clamps linear velocity to $0.0\text{ m/s}$ until heading aligns within $23^\circ$ of waypoint. |
@@ -512,21 +498,43 @@ $$v_{\text{safe}} = \sqrt{2 a_{\text{decel}} \max(0.0, d_{\text{clearance}} - d_
 
 ## 7. Diagnostic & Verification Tooling
 
-### 7.1 Automated Benchmark Runner (`scripts/run_desktop_data_collection.py`)
-Executes automated multi-work-cycle runs with live terminal UI, progress metrics, and dataset export:
+### 7.1 Desktop data collection and telemetry
+
+From the SIH repository root, use the runner's `--runs`, `--tasks`, and `--speed` options to choose the run count, completed-task target per run, and tracking speed:
+
 ```bash
-python3 scripts/run_desktop_data_collection.py --cycles 2 --tasks-per-cycle 20 --tracking-speed 0.46
+SIH_NVIDIA_OFFLOAD=0 python3 scripts/run_desktop_data_collection.py --gui --runs 2 --tasks 20 --speed 0.46
 ```
 
-### 7.2 Ground-Truth Pose Verification (`scripts/verify_gazebo_pose.py`)
-Validates that AMR entities in Gazebo match expected world coordinates and orientation within tolerances:
+Run logs normally go to `~/amr_ws/log/sih_data_collection/desktop_data_collection_<timestamp>/desktop_run_*/`. The runner checks `SIH_DATA_LOG_DIR` first and also supports the legacy `AMR_WS_LOG_DIR` setting.
+
+| File | What to inspect |
+|---|---|
+| `launcher.log` | Server startup, per-robot bring-up, pose checks, and GUI messages. |
+| `run_events.jsonl` | Timestamped startup, selected middleware, readiness gates, and exit status. |
+| `fleet_telemetry.jsonl` | Run manifest, task execution, robot state, recovery, and safety events. For RTF, compare changes in simulation `logged_at` with host `wall_logged_at` for the same event stream. |
+| `kinematic_carrier.log` | Gazebo pose request success, latency, and dispatch rate. The configured 50 Hz integration timer and actual Gazebo pose delivery rate are separate measurements. |
+
+### 7.2 Ground-truth pose verification
+
+`scripts/verify_gazebo_pose.py` checks a live Gazebo model against a configured dock pose. For robot 1 with the pose file used in the verified ARM64 run:
+
 ```bash
-python3 scripts/verify_gazebo_pose.py --robot robot_1 --expected-x -1.0 --expected-y -26.0 --expected-yaw 1.5708
+python3 scripts/verify_gazebo_pose.py --robot robot_1 --expected-x -5.25 --expected-y -29.55 --expected-yaw 1.5708
 ```
 
-### 7.3 Unit & Integration Test Suite
-The algorithmic and integration test suite covers 89 standalone unit tests:
+Use the values from the active pose file when the spawn layout changes. The fleet launcher runs these pose checks automatically.
+
+### 7.3 Discrete regression tests
+
+From the SIH repository root, source the Jazzy underlay and the workspace overlay, then run the two discrete regression files:
+
 ```bash
-colcon test --packages-select sih_amr_fleet && colcon test-result --verbose
+source /opt/ros/jazzy/setup.bash
+source ~/amr_ws/install/local_setup.bash
+python3 -m pytest -q src/sih_amr_fleet/test/test_algorithms.py \
+  src/sih_amr_fleet/test/test_kinematic_carrier.py \
+  -k 'not test_inter_run_cooldown_argument_parsing'
 ```
-*Current test suite status: 89 passed, 0 failures, 0 errors.*
+
+The ARM64 migration check recorded 123 passing tests with one deselected test that invokes the data-collection scripts in help mode. The separate VMware runner change was verified by checking its launch environment in isolation.

@@ -143,6 +143,10 @@ class DesktopCycleRun:
         
         self.tasks: Dict[str, TaskState] = {}
         self.completed_tasks: List[str] = []
+        self.eta_completed = set()
+        self.eta_model_errors = []
+        self.eta_shadow_compared = 0
+        self.eta_shadow_before_bid = 0
         self.ready_robots: Set[str] = set()
         self.robot_status: Dict[str, str] = {f"robot_{i}": "IDLE" for i in range(1, self.fleet_count + 1)}
         self.start_time: float = 0.0
@@ -368,6 +372,8 @@ class DesktopCycleRun:
         env["START_FLEET"] = "true"
         env["FLEET_RANDOM_TASKS"] = "true"
         env["FLEET_RECORD_DATA"] = "true"
+        env.setdefault("SIH_ETA_ENABLED", "true")
+        env.setdefault("SIH_ETA_BID_SHADOW", "true")
         env["FLEET_COUNT"] = str(self.fleet_count)
         env["RENDER_ENGINE"] = "ogre2"
         env["SENSOR_PROFILE"] = "fleet"
@@ -456,6 +462,7 @@ class DesktopCycleRun:
         fleet_log_fd = None
         telemetry_fd = None
         last_ticker_s = -1
+        eta_finish_deadline = None
         first_sim_s = None
         
         try:
@@ -472,8 +479,13 @@ class DesktopCycleRun:
                         break
 
                 if len(self.completed_tasks) >= self.target_tasks:
-                    self.status = "PASSED"
-                    break
+                    if eta_finish_deadline is None:
+                        eta_finish_deadline = time.monotonic() + 2.0
+                    if (env["SIH_ETA_ENABLED"] != "true"
+                            or set(self.completed_tasks) <= self.eta_completed
+                            or time.monotonic() >= eta_finish_deadline):
+                        self.status = "PASSED"
+                        break
 
                 elapsed = time.time() - self.start_time
                 if elapsed > self.timeout_s:
@@ -497,6 +509,13 @@ class DesktopCycleRun:
                         if tline.strip():
                             try:
                                 rec = json.loads(tline)
+                                if rec.get("event_type") == "eta_outcome" and rec.get("outcome") == "completed":
+                                    self.eta_completed.add(rec["task_id"])
+                                    if rec["prediction_status"] == "model":
+                                        self.eta_model_errors.append(rec["absolute_error_s"])
+                                if rec.get("event_type") == "eta_bid_freeze" and rec.get("competitive"):
+                                    self.eta_shadow_compared += 1
+                                    self.eta_shadow_before_bid += bool(rec.get("eta_ready"))
                                 sim_t = float(rec.get("logged_at", 0.0))
                                 if sim_t > 0.0:
                                     if first_sim_s is None:
@@ -510,7 +529,11 @@ class DesktopCycleRun:
                 if now_s != last_ticker_s:
                     last_ticker_s = now_s
                     rtf = ((self.sim_time_s - first_sim_s) / max(1.0, elapsed)) if (first_sim_s and self.sim_time_s > first_sim_s) else 0.0
-                    sys.stdout.write(self.format_status_line(elapsed, rtf))
+                    eta_status = ""
+                    if self.eta_model_errors:
+                        mae = sum(self.eta_model_errors) / len(self.eta_model_errors)
+                        eta_status = f" | ETA MAE:{mae:.1f}s ({len(self.eta_model_errors)} scored)"
+                    sys.stdout.write(self.format_status_line(elapsed, rtf) + eta_status)
                     sys.stdout.flush()
 
                 time.sleep(0.1)
@@ -564,6 +587,13 @@ class DesktopCycleRun:
         wall_duration = self.end_time - self.start_time
         rtf = (self.sim_time_s / wall_duration) if wall_duration > 0 else 0.0
         print(f"\n\n [Run {self.run_index} Summary] Status: {self.status} | Completed Tasks: {len(self.completed_tasks)}/{self.target_tasks} | Wall Time: {wall_duration:.1f}s | RTF: {rtf:.2f}x\n")
+        if env["SIH_ETA_ENABLED"] == "true":
+            count = len(self.eta_model_errors)
+            mae = f"{sum(self.eta_model_errors) / count:.1f} sim s" if count else "unavailable"
+            print(f" ETA model MAE: {mae} | Scored: {count}/{len(self.completed_tasks)} completed tasks")
+        if env["SIH_ETA_ENABLED"] == "true" and env["SIH_ETA_BID_SHADOW"] == "true":
+            print(f" ETA fresh at competitive bid freeze: "
+                  f"{self.eta_shadow_before_bid}/{self.eta_shadow_compared} decisions")
         return self.status == "PASSED"
 
 
