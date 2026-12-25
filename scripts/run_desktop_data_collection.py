@@ -9,6 +9,7 @@ Runs sequential work-cycle benchmarks on Desktop (Ryzen 5 5600X + RTX 3070):
 - DDS Domain IDs cycling in [10, 49]
 - Disjoint random seeds in [1000, 1059]
 - Use -d to rebuild the complete desktop ML dataset after collection.
+- Set SIH_NVIDIA_OFFLOAD=0 to use the system graphics driver on VMware.
 """
 
 import argparse
@@ -384,9 +385,16 @@ class DesktopCycleRun:
         if self.target_rtf is not None:
             env["SIM_RTF_LIMIT"] = f"{self.target_rtf:g}"
             env["GZ_SIM_UPDATE_RATE_HZ"] = f"{self.target_rtf / PHYSICS_MAX_STEP_SIZE_S:g}"
-        env["__NV_PRIME_RENDER_OFFLOAD"] = "1"
-        env["__GLX_VENDOR_LIBRARY_NAME"] = "nvidia"
-        env["CUDA_VISIBLE_DEVICES"] = "0"
+        nvidia_offload = {
+            "__NV_PRIME_RENDER_OFFLOAD": "1",
+            "__GLX_VENDOR_LIBRARY_NAME": "nvidia",
+            "CUDA_VISIBLE_DEVICES": "0",
+        }
+        if env.get("SIH_NVIDIA_OFFLOAD", "1") == "0":
+            for name in nvidia_offload:
+                env.pop(name, None)
+        else:
+            env.update(nvidia_offload)
         
         # Desktop domain range [10, 49] - zero collision with laptop [60, 99]
         run_domain_id = 10 + (self.run_index % 40)
