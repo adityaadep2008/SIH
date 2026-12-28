@@ -81,7 +81,9 @@ if WORKSPACE_INSTALL.exists():
         if str(sp) not in sys.path:
             sys.path.insert(0, str(sp))
 
-detected_env = detect_active_ros_environment()
+# The launcher already supplies the exact ROS environment for managed runs.
+managed_frontend_dir = os.environ.get("SIH_DASHBOARD_FRONTEND_DIR")
+detected_env = {} if managed_frontend_dir else detect_active_ros_environment()
 need_reexec = False
 if "ROS_DOMAIN_ID" in detected_env and os.environ.get("ROS_DOMAIN_ID") != detected_env["ROS_DOMAIN_ID"]:
     os.environ["ROS_DOMAIN_ID"] = detected_env["ROS_DOMAIN_ID"]
@@ -123,7 +125,12 @@ if need_reexec and "AMR_BRIDGE_REEXEC" not in os.environ:
 
 PORT_HTTP = 8766
 PORT_WS = 8765
-FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+BIND_HOST = "127.0.0.1" if managed_frontend_dir else "0.0.0.0"
+FRONTEND_DIR = (
+    Path(managed_frontend_dir).resolve()
+    if managed_frontend_dir
+    else Path(__file__).resolve().parent.parent / "frontend"
+)
 
 # Canonical Dock Anchor Coordinates from demo_warehouse.yaml
 CANONICAL_DOCK_POSES = {
@@ -695,11 +702,7 @@ def handle_ws_client(client_sock: socket.socket, addr):
             pass
 
 
-def start_ws_server():
-    server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    server_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    server_sock.bind(("0.0.0.0", PORT_WS))
-    server_sock.listen(16)
+def start_ws_server(server_sock):
     print(f"[DashboardBridge] WebSocket endpoint running at ws://localhost:{PORT_WS}")
 
     threading.Thread(target=broadcast_ws_telemetry, daemon=True).start()
@@ -722,6 +725,11 @@ class UnifiedHTTPHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "*")
         self.end_headers()
+
+    def end_headers(self):
+        if managed_frontend_dir and self.path.split("?", 1)[0] not in ("/fleet/dashboard_telemetry", "/api/telemetry"):
+            self.send_header("Cache-Control", "no-store")
+        super().end_headers()
 
     def do_HEAD(self):
         if self.path == "/fleet/dashboard_telemetry" or self.path == "/api/telemetry":
@@ -810,12 +818,6 @@ class UnifiedHTTPHandler(BaseHTTPRequestHandler):
         return
 
 
-def start_http_server():
-    server = HTTPServer(("0.0.0.0", PORT_HTTP), UnifiedHTTPHandler)
-    print(f"[DashboardBridge] Web UI & Telemetry server ready at http://localhost:{PORT_HTTP}")
-    server.serve_forever()
-
-
 # ==============================================================================
 # MAIN ENTRY POINT
 # ==============================================================================
@@ -830,19 +832,24 @@ def main():
     print(f" [✓] Frontend Path         : {FRONTEND_DIR}")
     print("-" * 70)
 
-    # 1. Start HTTP Server in background thread
-    http_thread = threading.Thread(target=start_http_server, daemon=True)
-    http_thread.start()
+    # Bind both ports before starting threads so a port conflict fails visibly.
+    try:
+        with HTTPServer((BIND_HOST, PORT_HTTP), UnifiedHTTPHandler) as http_server:
+            with socket.create_server((BIND_HOST, PORT_WS), backlog=16) as ws_server:
+                serve(http_server, ws_server)
+    except OSError as error:
+        sys.exit(f"[DashboardBridge] Could not start dashboard: {error}")
 
-    # 2. Start WebSocket Server in background thread
-    ws_thread = threading.Thread(target=start_ws_server, daemon=True)
-    ws_thread.start()
+
+def serve(http_server, ws_server):
+    threading.Thread(target=http_server.serve_forever, daemon=True).start()
+    threading.Thread(target=start_ws_server, args=(ws_server,), daemon=True).start()
 
     # 3. Start ROS 2 Ingestion Thread
     ros_thread = threading.Thread(target=start_ros2_node, daemon=True)
     ros_thread.start()
 
-    print("[DashboardBridge] All bridge services active. Press Ctrl+C to terminate.")
+    print("[DashboardBridge] HTTP and WebSocket ready.")
 
     # Graceful shutdown handler
     def handle_sigint(signum, frame):

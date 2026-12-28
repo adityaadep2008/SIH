@@ -17,7 +17,7 @@ const WAREHOUSE_CONFIG = {
   height_m: 60.0,
   origin_x: -22.5,
   origin_y: -30.0,
-  
+
   charging_pads: [
     { id: 'PAD_1', x: -3.6, y: -28.5, label: 'Pad 1 (Inductive)' },
     { id: 'PAD_2', x: -1.2, y: -28.5, label: 'Pad 2 (Inductive)' },
@@ -100,6 +100,7 @@ function buildWarehouseShelves() {
   }
 }
 buildWarehouseShelves();
+window.WAREHOUSE_CONFIG = WAREHOUSE_CONFIG;
 
 const ROBOT_COLOR_MAP = {
   robot_1: '#06b6d4', // Cyan
@@ -185,7 +186,7 @@ const MOCK_TASKS = [
 ];
 
 // --- PREDEFINED SAFE AISLE POINTS (FROM WAREHOUSE_TASKS.PY) ---
-const SAFE_AISLE_POINTS = (function() {
+const SAFE_AISLE_POINTS = (function () {
   const x_zones = {
     west: [-19.99, -15.67, -11.35],
     center: [-2.5363, 2.5363],
@@ -220,18 +221,51 @@ const SAFE_AISLE_POINTS = (function() {
 let generatedTaskCounter = 4;
 
 // --- APP STATE ---
+const TRAFFIC_ANALYTICS = {
+  hotspots: [],
+  bottlenecks: [],
+  summary: {
+    activeRobots: 0,
+    avgDensity: 0,
+    hotspots: 0,
+    bottlenecks: 0,
+    avgWait: 0
+  }
+};
+window.TRAFFIC_ANALYTICS = TRAFFIC_ANALYTICS;
+
 const APP_STATE = {
   activeTab: 'dashboard',
-  viewMode: '2D',
+  viewMode: '3D',
   simSpeed: 1.0,
   isPaused: false,
   isEStopped: false,
   showTrails: true,
   showThoughts: true,
   selectedRobotId: 'robot_1',
+  selectedEntity: null,
+  activeIntelTab: 'overview',
+  eventFilter: 'ALL',
+  layers: {
+    grid: true,
+    trails: true,
+    thoughts: true,
+    traffic: false,
+    pickDensity: false,
+    congestion: false,
+    inventoryDensity: false
+  },
+  timeline: {
+    currentMinutes: 630, // 10:30 AM (08:00 = 480, 18:00 = 1080)
+    startMinutes: 480,
+    endMinutes: 1080,
+    activeMilestone: '10:00'
+  },
   taskViewMode: 'table',
   streamPaused: false,
-  
+  lastTelemetryAt: 0,
+  liveUiLastRender: 0,
+
   // Real dataset metrics
   datasetStats: {
     totalRecords: 413,
@@ -395,6 +429,7 @@ const APP_STATE = {
     }
   ]
 };
+window.APP_STATE = APP_STATE;
 
 // --- DYNAMIC REAL DATASET INGESTION ---
 async function loadDatasetTasksAndMetrics() {
@@ -519,7 +554,7 @@ async function loadDatasetTasksAndMetrics() {
         const mockTaskIds = new Set(MOCK_TASKS.map(m => m.task_id));
         const additionalTasks = parsedTasks.filter(p => !mockTaskIds.has(p.task_id));
         APP_STATE.tasks = [...JSON.parse(JSON.stringify(MOCK_TASKS)), ...additionalTasks];
-        
+
         const avg = arr => arr.reduce((a, b) => a + b, 0) / arr.length;
         APP_STATE.datasetStats.totalRecords = travelTimes.length;
         APP_STATE.datasetStats.avgTravelTime = avg(travelTimes);
@@ -706,23 +741,19 @@ let restPollingInterval = null;
 
 function updateConnectionStatus(isConnected, label) {
   const pill = document.querySelector('.fleet-status-pill');
-  if (!pill) return;
-  const dot = pill.querySelector('.status-indicator-dot');
-  const txt = pill.querySelector('.status-text');
-  if (isConnected) {
-    if (dot) {
-      dot.style.backgroundColor = '#10b981';
-      dot.style.boxShadow = '0 0 8px rgba(16, 185, 129, 0.7)';
-    }
-    const count = APP_STATE.robots.length;
-    if (txt) txt.innerHTML = `Fleet Live: <strong>${count} AMRs</strong>`;
-  } else {
-    if (dot) {
-      dot.style.backgroundColor = '#f59e0b';
-      dot.style.boxShadow = 'none';
-    }
-    const count = APP_STATE.robots.length;
-    if (txt) txt.innerHTML = `Fleet Standalone: <strong>${count} AMRs</strong>`;
+  const txt = document.getElementById('nav-sim-status') || pill?.querySelector('.status-text');
+  const modePill = document.getElementById('cc-data-mode-pill');
+  if (modePill) {
+    modePill.textContent = isConnected ? 'ROS LIVE' : 'STANDALONE';
+    modePill.classList.toggle('live', Boolean(isConnected));
+  }
+  if (pill) {
+    pill.classList.toggle('paused', Boolean(APP_STATE.isPaused));
+    pill.classList.toggle('estop', Boolean(APP_STATE.isEStopped));
+  }
+  if (txt) {
+    const labelText = APP_STATE.isEStopped ? 'E-STOP' : APP_STATE.isPaused ? 'PAUSED' : (isConnected ? 'LIVE · ROS' : 'LIVE');
+    txt.innerHTML = `SIMULATION: <strong>${labelText}</strong>`;
   }
 }
 
@@ -807,6 +838,7 @@ function startRestTelemetryPolling() {
 function handleLiveTelemetryPayload(data) {
   if (!data) return;
   APP_STATE.isLiveConnected = true;
+  APP_STATE.lastTelemetryAt = Date.now();
   updateConnectionStatus(true);
 
   if (data.robots) {
@@ -947,6 +979,22 @@ function parseRawBackendLogLine(line) {
   addStructuredLog('FLEET', 'TASK_LIFECYCLE', line, 'Success');
 }
 
+function syncBabylonMount() {
+  if (!window.Warehouse3D?.initialized || APP_STATE.viewMode !== '3D') {
+    window.Warehouse3D?.setVisible?.(false);
+    return;
+  }
+
+  const hostId = APP_STATE.activeTab === 'map-view'
+    ? 'babylonLiveMap3D'
+    : 'babylonWarehouse3D';
+
+  if (window.Warehouse3D.mount(hostId)) {
+    window.Warehouse3D.setVisible(true);
+    window.Warehouse3D.resetCamera();
+  }
+}
+
 // --- TAB ROUTING ---
 function initNavigation() {
   const tabs = document.querySelectorAll('.nav-tab');
@@ -960,12 +1008,15 @@ function initNavigation() {
       const targetPage = document.getElementById(`page-${pageId}`);
       if (targetPage) targetPage.classList.add('active');
       APP_STATE.activeTab = pageId;
+      syncBabylonMount();
+      syncGlobalOverlayVisibility();
 
       setTimeout(() => {
         resizeActiveCanvases();
         if (pageId === 'tasks') scheduleTasksRender(true);
         if (pageId === 'logs') scheduleLogsRender(true);
         if (pageId === 'dashboard' || pageId === 'map-view') scheduleSidebarRender(true);
+        if (APP_STATE.viewMode === '3D') window.Warehouse3D?.resize?.();
       }, 50);
     });
   });
@@ -986,6 +1037,21 @@ function initNavigation() {
     APP_STATE.viewMode = mode;
     [btnDash2D, btnMap2D].forEach(b => b && b.classList.toggle('active', mode === '2D'));
     [btnDash3D, btnMap3D].forEach(b => b && b.classList.toggle('active', mode === '3D'));
+
+    // Keep the legacy canvas available for 2D only; Babylon owns the 3D surface.
+    if (dashCanvas) dashCanvas.style.display = mode === '2D' ? 'block' : 'none';
+    if (fullCanvas) fullCanvas.style.display = mode === '2D' ? 'block' : 'none';
+    if (window.Warehouse3D && typeof window.Warehouse3D.setVisible === 'function') {
+      syncBabylonMount();
+    }
+
+    const glf2d = document.getElementById('glf-2d');
+    const glf3d = document.getElementById('glf-3d');
+    document.querySelectorAll('#dash-map-mode-label, #map-mode-label').forEach(label => {
+      label.textContent = mode === '3D' ? 'LIVE · 3D TWIN' : 'LIVE · 2D TOP DOWN';
+    });
+    glf2d?.classList.toggle('active', mode === '2D');
+    glf3d?.classList.toggle('active', mode === '3D');
   }
 
   if (btnDash2D) btnDash2D.addEventListener('click', () => setViewMode('2D'));
@@ -993,11 +1059,13 @@ function initNavigation() {
   if (btnMap2D) btnMap2D.addEventListener('click', () => setViewMode('2D'));
   if (btnMap3D) btnMap3D.addEventListener('click', () => setViewMode('3D'));
 
-  document.querySelectorAll('.speed-toggle').forEach(btn => {
+  document.querySelectorAll('.speed-toggle, .cc-tl-speed').forEach(btn => {
     btn.addEventListener('click', () => {
-      document.querySelectorAll('.speed-toggle').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-      APP_STATE.simSpeed = parseFloat(btn.dataset.speed);
+      const spd = parseFloat(btn.dataset.speed) || 1.0;
+      APP_STATE.simSpeed = spd;
+      document.querySelectorAll('.speed-toggle, .cc-tl-speed').forEach(b => {
+        b.classList.toggle('active', parseFloat(b.dataset.speed) === spd);
+      });
     });
   });
 
@@ -1005,6 +1073,8 @@ function initNavigation() {
   pauseBtn?.addEventListener('click', () => {
     APP_STATE.isPaused = !APP_STATE.isPaused;
     pauseBtn.textContent = APP_STATE.isPaused ? '▶' : '⏸';
+    syncPlaybackButtons();
+    updateConnectionStatus(Boolean(APP_STATE.isLiveConnected));
   });
 
   const estopBtn = document.getElementById('global-estop-btn');
@@ -1016,19 +1086,27 @@ function initNavigation() {
       estopBtn.innerHTML = '<span>⚡</span> Resume';
       addStructuredLog('FLEET', 'SAFETY_ALERT', 'Global emergency stop triggered by supervisor. All AMRs braking.', 'Emergency');
     } else {
-      estopBtn.style.background = '#fee2e2';
-      estopBtn.style.color = '#991b1b';
+      estopBtn.style.background = '';
+      estopBtn.style.color = '';
       estopBtn.innerHTML = '<span>🛑</span> E-Stop';
       addStructuredLog('FLEET', 'SAFETY_ALERT', 'Emergency stop released. Resuming autonomous routing.', 'Success');
     }
+    syncPlaybackButtons();
+    updateConnectionStatus(Boolean(APP_STATE.isLiveConnected));
   });
 
   const trailBtn = document.getElementById('dash-toggle-trails');
   if (trailBtn) {
     trailBtn.addEventListener('click', () => {
       APP_STATE.showTrails = !APP_STATE.showTrails;
+      APP_STATE.layers.trails = APP_STATE.showTrails;
+      window.Warehouse3D?.setLayerVisible?.('trails', APP_STATE.showTrails);
       trailBtn.classList.toggle('active', APP_STATE.showTrails);
-      trailBtn.textContent = `Trails: ${APP_STATE.showTrails ? 'ON' : 'OFF'}`;
+      const mapTrailBtn = document.getElementById('map-toggle-trails');
+      if (mapTrailBtn) {
+        mapTrailBtn.classList.toggle('active', APP_STATE.showTrails);
+        mapTrailBtn.textContent = `Trails: ${APP_STATE.showTrails ? 'ON' : 'OFF'}`;
+      }
     });
   }
 
@@ -1036,10 +1114,85 @@ function initNavigation() {
   if (thoughtBtn) {
     thoughtBtn.addEventListener('click', () => {
       APP_STATE.showThoughts = !APP_STATE.showThoughts;
+      APP_STATE.layers.thoughts = APP_STATE.showThoughts;
+      window.Warehouse3D?.setLayerVisible?.('thoughts', APP_STATE.showThoughts);
       thoughtBtn.classList.toggle('active', APP_STATE.showThoughts);
-      thoughtBtn.textContent = `Thoughts: ${APP_STATE.showThoughts ? 'ON' : 'OFF'}`;
+      const mapThoughtBtn = document.getElementById('map-toggle-thoughts');
+      if (mapThoughtBtn) {
+        mapThoughtBtn.classList.toggle('active', APP_STATE.showThoughts);
+        mapThoughtBtn.textContent = `Thoughts: ${APP_STATE.showThoughts ? 'ON' : 'OFF'}`;
+      }
     });
   }
+
+  document.getElementById('map-toggle-trails')?.addEventListener('click', () => trailBtn?.click());
+  document.getElementById('map-toggle-thoughts')?.addEventListener('click', () => thoughtBtn?.click());
+
+  const gridBtn = document.getElementById('dash-toggle-grid');
+  gridBtn?.addEventListener('click', () => {
+    if (window.Warehouse3D?.toggleGrid) {
+      const enabled = window.Warehouse3D.toggleGrid();
+      APP_STATE.layers.grid = enabled;
+      gridBtn.classList.toggle('active', enabled);
+      const mapGrid = document.getElementById('map-toggle-grid');
+      if (mapGrid) {
+        mapGrid.classList.toggle('active', enabled);
+        mapGrid.textContent = `Grid: ${enabled ? 'ON' : 'OFF'}`;
+      }
+    } else {
+      APP_STATE.layers.grid = !APP_STATE.layers.grid;
+      gridBtn.classList.toggle('active', APP_STATE.layers.grid);
+    }
+  });
+
+  const measureBtn = document.getElementById('dash-toggle-measure');
+  const toggleMeasurement = () => {
+    if (window.Warehouse3D?.toggleMeasurement) {
+      const active = window.Warehouse3D.toggleMeasurement();
+      document.querySelectorAll('#dash-toggle-measure, #map-toggle-measure').forEach(button => {
+        button.classList.toggle('active', active);
+        button.textContent = active ? 'Measure: ON' : 'Measure';
+      });
+    }
+  };
+  measureBtn?.addEventListener('click', toggleMeasurement);
+
+  const mapGridBtn = document.getElementById('map-toggle-grid');
+  mapGridBtn?.addEventListener('click', () => gridBtn?.click());
+  const mapMeasureBtn = document.getElementById('map-toggle-measure');
+  mapMeasureBtn?.addEventListener('click', toggleMeasurement);
+
+  const trafficBtn = document.getElementById('dash-toggle-traffic');
+  trafficBtn?.addEventListener('click', () => {
+    window.toggleTrafficCongestion?.();
+    const enabled = Boolean(window.AM_CORD_TRAFFIC?.enabled);
+    APP_STATE.layers.traffic = enabled;
+    trafficBtn.classList.toggle('active', enabled);
+    window.Warehouse3D?.setTrafficVisible?.(enabled);
+    updateHeatmapLegend();
+  });
+
+  document.getElementById('dash-btn-recenter')?.addEventListener('click', () => {
+    window.recenterFleetMap?.();
+    window.Warehouse3D?.resetCamera?.();
+  });
+  document.getElementById('map-btn-recenter')?.addEventListener('click', () => {
+    window.Warehouse3D?.resetCamera?.();
+  });
+
+  document.getElementById('map-toggle-traffic')?.addEventListener('click', () => {
+    window.toggleTrafficCongestion?.();
+    const enabled = Boolean(window.AM_CORD_TRAFFIC?.enabled);
+    APP_STATE.layers.traffic = enabled;
+    document.getElementById('dash-toggle-traffic')?.classList.toggle('active', enabled);
+    const mapTBtn = document.getElementById('map-toggle-traffic');
+    if (mapTBtn) {
+      mapTBtn.classList.toggle('active', enabled);
+      mapTBtn.textContent = `Traffic: ${enabled ? 'ON' : 'OFF'}`;
+    }
+    window.Warehouse3D?.setTrafficVisible?.(enabled);
+    updateHeatmapLegend();
+  });
 
   const btnTable = document.getElementById('btn-view-table');
   const btnCards = document.getElementById('btn-view-cards');
@@ -1090,58 +1243,104 @@ let fullCtx = fullCanvas ? fullCanvas.getContext('2d') : null;
 let heatCtx = heatmapCanvas ? heatmapCanvas.getContext('2d') : null;
 
 function resizeActiveCanvases() {
+  const dpr = window.devicePixelRatio || 1;
   const containerDash = document.getElementById('dash-canvas-container');
-  if (containerDash && dashCanvas) {
-    dashCanvas.width = containerDash.clientWidth * window.devicePixelRatio;
-    dashCanvas.height = containerDash.clientHeight * window.devicePixelRatio;
+  if (containerDash && dashCanvas && containerDash.clientWidth > 0 && containerDash.clientHeight > 0) {
+    dashCanvas.width = Math.round(containerDash.clientWidth * dpr);
+    dashCanvas.height = Math.round(containerDash.clientHeight * dpr);
     dashCtx = dashCanvas.getContext('2d');
-    dashCtx.scale(window.devicePixelRatio, window.devicePixelRatio);
+    dashCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 
   const containerFull = document.getElementById('fullmap-canvas-container');
-  if (containerFull && fullCanvas) {
-    fullCanvas.width = containerFull.clientWidth * window.devicePixelRatio;
-    fullCanvas.height = containerFull.clientHeight * window.devicePixelRatio;
+  if (containerFull && fullCanvas && containerFull.clientWidth > 0 && containerFull.clientHeight > 0) {
+    fullCanvas.width = Math.round(containerFull.clientWidth * dpr);
+    fullCanvas.height = Math.round(containerFull.clientHeight * dpr);
     fullCtx = fullCanvas.getContext('2d');
-    fullCtx.scale(window.devicePixelRatio, window.devicePixelRatio);
+    fullCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 
   const containerHeat = heatmapCanvas ? heatmapCanvas.parentElement : null;
-  if (containerHeat && heatmapCanvas) {
-    heatmapCanvas.width = containerHeat.clientWidth * window.devicePixelRatio;
-    heatmapCanvas.height = containerHeat.clientHeight * window.devicePixelRatio;
+  if (containerHeat && heatmapCanvas && containerHeat.clientWidth > 0 && containerHeat.clientHeight > 0) {
+    heatmapCanvas.width = Math.round(containerHeat.clientWidth * dpr);
+    heatmapCanvas.height = Math.round(containerHeat.clientHeight * dpr);
     heatCtx = heatmapCanvas.getContext('2d');
-    heatCtx.scale(window.devicePixelRatio, window.devicePixelRatio);
+    heatCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     renderStaticHeatmap();
   }
 }
 window.addEventListener('resize', resizeActiveCanvases);
 
-function projectWorld(wx, wy, wz, cWidth, cHeight, mode = '2D') {
+const mapResizeObserver = new ResizeObserver(() => {
+  resizeActiveCanvases();
+  if (APP_STATE.viewMode === '3D') window.Warehouse3D?.resize?.();
+});
+['dash-canvas-container', 'fullmap-canvas-container'].forEach(containerId => {
+  const container = document.getElementById(containerId);
+  if (container) mapResizeObserver.observe(container);
+});
+
+function projectWorld(wx, wy, wz = 0, cWidth, cHeight, mode = '2D') {
   if (mode === '2D') {
-    const scale = Math.min(cWidth / (WAREHOUSE_CONFIG.width_m + 6), cHeight / (WAREHOUSE_CONFIG.height_m + 6));
+    const scale = Math.min(
+      cWidth / (WAREHOUSE_CONFIG.width_m + 6),
+      cHeight / (WAREHOUSE_CONFIG.height_m + 6)
+    );
     const sx = cWidth / 2 + (wx * scale);
     const sy = cHeight / 2 - (wy * scale);
-    return { x: sx, y: sy, scale };
-  } else {
-    const isoScale = Math.min(cWidth / 68, cHeight / 68) * 0.95;
-    const isoAngle = Math.PI / 6;
-    const isoX = (wx - wy * 0.8) * Math.cos(isoAngle);
-    const isoY = (wx + wy * 0.8) * Math.sin(isoAngle) - (wz * 1.6);
-    const sx = cWidth / 2 + (isoX * isoScale);
-    const sy = cHeight / 2 + (isoY * isoScale) + 30;
-    return { x: sx, y: sy, scale: isoScale };
+    return { x: sx, y: sy, scale, depth: 1 };
+  }
+
+  // STRAIGHT 3D CAMERA
+  // Keep X horizontal and Y vertical on screen so the warehouse does not
+  // appear rotated/diamond-shaped. Z is used for the height of racks/robots.
+  // This is an orthographic 3D projection: straight warehouse aisles stay
+  // straight while still showing real 3D height and depth.
+  const elevation = 0.68;
+  const floorDepthScale = Math.sin(elevation);
+  const heightScale = Math.cos(elevation);
+
+  const scale = Math.min(
+    cWidth / (WAREHOUSE_CONFIG.width_m + 6),
+    cHeight / (WAREHOUSE_CONFIG.height_m * floorDepthScale + 10)
+  );
+
+  const sx = cWidth / 2 + 50 + wx * scale;
+  const sy = cHeight * 0.56 - wy * floorDepthScale * scale - wz * heightScale * scale;
+
+  return {
+    x: sx,
+    y: sy,
+    scale,
+    depth: wy
+  };
+}
+
+function drawPoly(ctx, points, fill, stroke = null, lineWidth = 1) {
+  if (!points || points.length < 3) return;
+  ctx.beginPath();
+  ctx.moveTo(points[0].x, points[0].y);
+  for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y);
+  ctx.closePath();
+  if (fill) {
+    ctx.fillStyle = fill;
+    ctx.fill();
+  }
+  if (stroke) {
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = lineWidth;
+    ctx.stroke();
   }
 }
 
 function drawWarehouseScene(ctx, cWidth, cHeight, mode) {
+  const isLight = window.ThemeManager && !window.ThemeManager.isDark();
   ctx.clearRect(0, 0, cWidth, cHeight);
-
-  ctx.fillStyle = mode === '3D' ? '#e2e8f0' : '#f8fafc';
+  ctx.fillStyle = isLight ? '#e8eef5' : (mode === '3D' ? '#070b12' : '#0d1420');
   ctx.fillRect(0, 0, cWidth, cHeight);
 
   if (mode === '2D') {
-    ctx.fillStyle = '#f1f5f9';
+    ctx.fillStyle = isLight ? '#cbd5e1' : '#0b1019';
     for (const c of WAREHOUSE_CONFIG.corridors) {
       if (c.orientation === 'V') {
         const p1 = projectWorld(c.x - c.width / 2, WAREHOUSE_CONFIG.height_m / 2, 0, cWidth, cHeight, mode);
@@ -1153,10 +1352,62 @@ function drawWarehouseScene(ctx, cWidth, cHeight, mode) {
         ctx.fillRect(p1.x, p1.y, p2.x - p1.x, p2.y - p1.y);
       }
     }
+  } else {
+    // 3D warehouse floor.
+    const floor = [
+      projectWorld(-22.5, -30, 0, cWidth, cHeight, mode),
+      projectWorld(22.5, -30, 0, cWidth, cHeight, mode),
+      projectWorld(22.5, 30, 0, cWidth, cHeight, mode),
+      projectWorld(-22.5, 30, 0, cWidth, cHeight, mode)
+    ];
+    drawPoly(ctx, floor, '#111827', '#334155', 1.5);
+
+
+    // Subtle floor grid gives depth/perspective cues.
+    ctx.strokeStyle = 'rgba(148,163,184,0.12)';
+    ctx.lineWidth = 1;
+    for (let x = -20; x <= 20; x += 5) {
+      const a = projectWorld(x, -30, 0.01, cWidth, cHeight, mode);
+      const b = projectWorld(x, 30, 0.01, cWidth, cHeight, mode);
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+    }
+    for (let y = -30; y <= 30; y += 5) {
+      const a = projectWorld(-22.5, y, 0.01, cWidth, cHeight, mode);
+      const b = projectWorld(22.5, y, 0.01, cWidth, cHeight, mode);
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+    }
+
+    // Perspective corridor lanes.
+    for (const c of WAREHOUSE_CONFIG.corridors) {
+      let poly;
+      if (c.orientation === 'V') {
+        poly = [
+          projectWorld(c.x - c.width / 2, -30, 0.02, cWidth, cHeight, mode),
+          projectWorld(c.x + c.width / 2, -30, 0.02, cWidth, cHeight, mode),
+          projectWorld(c.x + c.width / 2, 30, 0.02, cWidth, cHeight, mode),
+          projectWorld(c.x - c.width / 2, 30, 0.02, cWidth, cHeight, mode)
+        ];
+      } else {
+        poly = [
+          projectWorld(-22.5, c.y - c.height / 2, 0.02, cWidth, cHeight, mode),
+          projectWorld(22.5, c.y - c.height / 2, 0.02, cWidth, cHeight, mode),
+          projectWorld(22.5, c.y + c.height / 2, 0.02, cWidth, cHeight, mode),
+          projectWorld(-22.5, c.y + c.height / 2, 0.02, cWidth, cHeight, mode)
+        ];
+      }
+      drawPoly(ctx, poly, 'rgba(30,41,59,0.78)', 'rgba(96,165,250,0.16)', 1);
+    }
   }
 
+  // Charging pads.
   for (const pad of WAREHOUSE_CONFIG.charging_pads) {
-    const p = projectWorld(pad.x, pad.y, 0, cWidth, cHeight, mode);
+    const p = projectWorld(pad.x, pad.y, 0.08, cWidth, cHeight, mode);
     if (mode === '2D') {
       const pw = 2.4 * p.scale;
       const ph = 1.8 * p.scale;
@@ -1167,24 +1418,32 @@ function drawWarehouseScene(ctx, cWidth, cHeight, mode) {
       ctx.roundRect(p.x - pw / 2, p.y - ph / 2, pw, ph, 4);
       ctx.fill();
       ctx.stroke();
-
       ctx.fillStyle = '#065f46';
       ctx.font = 'bold 9px Inter';
       ctx.textAlign = 'center';
       ctx.fillText(`⚡ ${pad.id}`, p.x, p.y + 3);
     } else {
-      ctx.fillStyle = '#a7f3d0';
-      ctx.strokeStyle = '#059669';
+      const r = Math.max(5, 8 * Math.min(1.6, p.scale));
+      ctx.fillStyle = 'rgba(16,185,129,0.28)';
+      ctx.strokeStyle = '#10b981';
       ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.arc(p.x, p.y, 10, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
+      ctx.fillStyle = '#a7f3d0';
+      ctx.font = 'bold 9px Inter';
+      ctx.textAlign = 'center';
+      ctx.fillText(pad.id, p.x, p.y - r - 4);
     }
   }
 
-  const shelvesSorted = mode === '3D' 
-    ? [...WAREHOUSE_CONFIG.shelves].sort((a, b) => (a.x + a.y) - (b.x + b.y))
+  // Sort racks by projected depth for painter's algorithm.
+  const shelvesSorted = mode === '3D'
+    ? [...WAREHOUSE_CONFIG.shelves].sort((a, b) =>
+      projectWorld(a.x, a.y, 0, cWidth, cHeight, mode).depth -
+      projectWorld(b.x, b.y, 0, cWidth, cHeight, mode).depth
+    )
     : WAREHOUSE_CONFIG.shelves;
 
   for (const s of shelvesSorted) {
@@ -1208,38 +1467,55 @@ function drawWarehouseScene(ctx, cWidth, cHeight, mode) {
       ctx.lineTo(p.x + sw / 4, p.y + sh / 2);
       ctx.stroke();
     } else {
-      const pBase = projectWorld(s.x, s.y, 0, cWidth, cHeight, mode);
-      const pTop = projectWorld(s.x, s.y, s.depth_3d, cWidth, cHeight, mode);
-      const bW = 18;
-      const bH = 10;
-      const bHeight = pBase.y - pTop.y;
+      const hw = s.w / 2;
+      const hd = s.h / 2;
+      const z0 = 0;
+      const z1 = s.depth_3d || 2.2;
 
-      ctx.fillStyle = '#cbd5e1';
-      ctx.strokeStyle = '#94a3b8';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.rect(pTop.x - bW / 2, pTop.y, bW, bHeight);
-      ctx.fill();
-      ctx.stroke();
+      const b = [
+        projectWorld(s.x - hw, s.y - hd, z0, cWidth, cHeight, mode),
+        projectWorld(s.x + hw, s.y - hd, z0, cWidth, cHeight, mode),
+        projectWorld(s.x + hw, s.y + hd, z0, cWidth, cHeight, mode),
+        projectWorld(s.x - hw, s.y + hd, z0, cWidth, cHeight, mode)
+      ];
+      const t = [
+        projectWorld(s.x - hw, s.y - hd, z1, cWidth, cHeight, mode),
+        projectWorld(s.x + hw, s.y - hd, z1, cWidth, cHeight, mode),
+        projectWorld(s.x + hw, s.y + hd, z1, cWidth, cHeight, mode),
+        projectWorld(s.x - hw, s.y + hd, z1, cWidth, cHeight, mode)
+      ];
 
-      ctx.fillStyle = '#e2e8f0';
-      ctx.beginPath();
-      ctx.rect(pTop.x - bW / 2, pTop.y - bH, bW, bH);
-      ctx.fill();
-      ctx.stroke();
+      // Three visible rack faces.
+      drawPoly(ctx, [b[0], b[1], t[1], t[0]], '#94a3b8', '#64748b', 0.8);
+      drawPoly(ctx, [b[1], b[2], t[2], t[1]], '#64748b', '#475569', 0.8);
+      drawPoly(ctx, [t[0], t[1], t[2], t[3]], '#e2e8f0', '#cbd5e1', 0.8);
+
+      // Shelf beams.
+      for (const frac of [0.25, 0.5, 0.75]) {
+        const z = z1 * frac;
+        const q1 = projectWorld(s.x - hw, s.y - hd, z, cWidth, cHeight, mode);
+        const q2 = projectWorld(s.x + hw, s.y - hd, z, cWidth, cHeight, mode);
+        ctx.strokeStyle = 'rgba(51,65,85,0.8)';
+        ctx.lineWidth = 0.8;
+        ctx.beginPath();
+        ctx.moveTo(q1.x, q1.y);
+        ctx.lineTo(q2.x, q2.y);
+        ctx.stroke();
+      }
     }
   }
 
+  // Dynamic obstacles.
   for (const obs of APP_STATE.obstacles) {
-    const p = projectWorld(obs.x, obs.y, 0, cWidth, cHeight, mode);
+    const p = projectWorld(obs.x, obs.y, mode === '3D' ? 0.6 : 0, cWidth, cHeight, mode);
+    const size = mode === '3D' ? Math.max(8, Math.min(16, p.scale * 1.5)) : 14;
     ctx.fillStyle = '#fef2f2';
     ctx.strokeStyle = '#ef4444';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.roundRect(p.x - 14, p.y - 14, 28, 28, 4);
+    ctx.roundRect(p.x - size, p.y - size, size * 2, size * 2, 4);
     ctx.fill();
     ctx.stroke();
-
     ctx.fillStyle = '#dc2626';
     ctx.font = 'bold 10px Inter';
     ctx.textAlign = 'center';
@@ -1248,42 +1524,39 @@ function drawWarehouseScene(ctx, cWidth, cHeight, mode) {
 
   if (APP_STATE.showTrails) {
     for (const bot of APP_STATE.robots) {
-      // 1. Draw breadcrumb motion trail
       if (bot.breadcrumbs && bot.breadcrumbs.length > 1) {
-        ctx.strokeStyle = bot.color ? `${bot.color}88` : 'rgba(96, 165, 250, 0.4)';
-        ctx.lineWidth = 2.0;
+        ctx.strokeStyle = bot.color ? `${bot.color}88` : 'rgba(96,165,250,0.4)';
+        ctx.lineWidth = mode === '3D' ? 2 : 2;
         ctx.setLineDash([4, 4]);
         ctx.beginPath();
-        const p0 = projectWorld(bot.breadcrumbs[0].x, bot.breadcrumbs[0].y, 0, cWidth, cHeight, mode);
+        const p0 = projectWorld(bot.breadcrumbs[0].x, bot.breadcrumbs[0].y, 0.08, cWidth, cHeight, mode);
         ctx.moveTo(p0.x, p0.y);
         for (let i = 1; i < bot.breadcrumbs.length; i++) {
-          const pt = projectWorld(bot.breadcrumbs[i].x, bot.breadcrumbs[i].y, 0, cWidth, cHeight, mode);
+          const pt = projectWorld(bot.breadcrumbs[i].x, bot.breadcrumbs[i].y, 0.08, cWidth, cHeight, mode);
           ctx.lineTo(pt.x, pt.y);
         }
         ctx.stroke();
         ctx.setLineDash([]);
       }
 
-      // 2. Draw planned future route waypoints
       if (bot.path && bot.path.length > 1) {
-        ctx.strokeStyle = bot.id === APP_STATE.selectedRobotId ? '#2563eb' : (bot.color || '#60a5fa');
-        ctx.lineWidth = bot.id === APP_STATE.selectedRobotId ? 3.0 : 1.8;
+        ctx.strokeStyle = bot.id === APP_STATE.selectedRobotId ? '#60a5fa' : (bot.color || '#60a5fa');
+        ctx.lineWidth = bot.id === APP_STATE.selectedRobotId ? 3 : 1.8;
         ctx.beginPath();
-
-        const pStart = projectWorld(bot.x, bot.y, 0, cWidth, cHeight, mode);
+        const pStart = projectWorld(bot.x, bot.y, mode === '3D' ? 0.18 : 0, cWidth, cHeight, mode);
         ctx.moveTo(pStart.x, pStart.y);
 
         for (let i = bot.pathIdx; i < bot.path.length; i++) {
-          const pNode = projectWorld(bot.path[i].x, bot.path[i].y, 0, cWidth, cHeight, mode);
+          const pNode = projectWorld(bot.path[i].x, bot.path[i].y, mode === '3D' ? 0.08 : 0, cWidth, cHeight, mode);
           ctx.lineTo(pNode.x, pNode.y);
         }
         ctx.stroke();
 
         const dest = bot.path[bot.path.length - 1];
-        const pDest = projectWorld(dest.x, dest.y, 0, cWidth, cHeight, mode);
+        const pDest = projectWorld(dest.x, dest.y, mode === '3D' ? 0.08 : 0, cWidth, cHeight, mode);
         ctx.fillStyle = bot.color || '#2563eb';
         ctx.beginPath();
-        ctx.arc(pDest.x, pDest.y, 5, 0, Math.PI * 2);
+        ctx.arc(pDest.x, pDest.y, mode === '3D' ? 5 : 5, 0, Math.PI * 2);
         ctx.fill();
         ctx.strokeStyle = '#fff';
         ctx.lineWidth = 1.5;
@@ -1292,46 +1565,91 @@ function drawWarehouseScene(ctx, cWidth, cHeight, mode) {
     }
   }
 
-  for (const bot of APP_STATE.robots) {
-    const p = projectWorld(bot.x, bot.y, mode === '3D' ? 0.4 : 0, cWidth, cHeight, mode);
+  // Draw robots last so they stay visible above racks/routes.
+  const robotDrawList = mode === '3D'
+    ? [...APP_STATE.robots].sort((a, b) =>
+      projectWorld(a.x, a.y, 0, cWidth, cHeight, mode).depth -
+      projectWorld(b.x, b.y, 0, cWidth, cHeight, mode).depth
+    )
+    : APP_STATE.robots;
+
+  for (const bot of robotDrawList) {
+    const z = mode === '3D' ? 0.8 : 0;
+    const p = projectWorld(bot.x, bot.y, z, cWidth, cHeight, mode);
     const isSelected = bot.id === APP_STATE.selectedRobotId;
+    const robotRadius = mode === '3D' ? Math.max(6, Math.min(11, p.scale * 0.65)) : 9;
 
     if (isSelected) {
-      ctx.strokeStyle = 'rgba(37, 99, 235, 0.4)';
+      ctx.strokeStyle = 'rgba(96,165,250,0.75)';
       ctx.lineWidth = 3;
       ctx.beginPath();
-      ctx.arc(p.x, p.y, 16, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, robotRadius + 7, 0, Math.PI * 2);
       ctx.stroke();
     }
 
-    ctx.fillStyle = bot.color || '#3b82f6';
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, 9, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 2.5;
-    ctx.stroke();
+    if (mode === '3D') {
+      const bodyH = Math.max(5, Math.min(13, p.scale * 1.0));
+      const base = projectWorld(bot.x, bot.y, 0.05, cWidth, cHeight, mode);
+      const top = projectWorld(bot.x, bot.y, 0.8, cWidth, cHeight, mode);
 
+      ctx.fillStyle = bot.color || '#3b82f6';
+      ctx.beginPath();
+      ctx.ellipse(base.x, base.y, robotRadius, robotRadius * 0.62, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(255,255,255,0.20)';
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(base.x - robotRadius, base.y);
+      ctx.lineTo(top.x - robotRadius * 0.72, top.y);
+      ctx.lineTo(top.x + robotRadius * 0.72, top.y);
+      ctx.lineTo(base.x + robotRadius, base.y);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#fff';
+      ctx.beginPath();
+      ctx.arc(top.x, top.y, Math.max(2.5, robotRadius * 0.28), 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = bot.color || '#3b82f6';
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, robotRadius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+    }
+
+    // Heading arrow.
     ctx.save();
     ctx.translate(p.x, p.y);
     ctx.rotate(-bot.theta);
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
-    ctx.moveTo(6, 0);
-    ctx.lineTo(2, -3);
-    ctx.lineTo(2, 3);
+    ctx.moveTo(robotRadius + 4, 0);
+    ctx.lineTo(robotRadius - 1, -3);
+    ctx.lineTo(robotRadius - 1, 3);
     ctx.fill();
     ctx.restore();
 
-    ctx.fillStyle = '#0f172a';
+    ctx.fillStyle = '#e2e8f0';
     ctx.font = 'bold 10px JetBrains Mono';
     ctx.textAlign = 'center';
-    ctx.fillText(bot.name, p.x, p.y + 20);
+    ctx.fillText(bot.name, p.x, p.y + robotRadius + 14);
 
     if (APP_STATE.showThoughts && bot.thought) {
       drawMinimalThoughtBubble(ctx, p.x, p.y - 18, bot.thought);
     }
   }
+
+  // Small mode label makes it obvious that the camera actually changed.
+  ctx.fillStyle = 'rgba(226,232,240,0.72)';
+  ctx.font = '600 10px Inter';
+  ctx.textAlign = 'left';
+  ctx.fillText(mode === '3D' ? 'LIVE • 3D PERSPECTIVE' : 'LIVE • 2D TOP-DOWN', 12, 18);
 }
 
 function drawMinimalThoughtBubble(ctx, x, y, text) {
@@ -1366,30 +1684,42 @@ let lastAnimTime = performance.now();
 function updateSimulationEngine(dt) {
   if (APP_STATE.isPaused || APP_STATE.isEStopped) return;
 
-  if (APP_STATE.isLiveConnected) {
-    // Smooth real-time pose interpolation towards incoming ROS 2 coordinates
+  const telemetryFresh = APP_STATE.isLiveConnected &&
+    APP_STATE.lastTelemetryAt > 0 &&
+    (Date.now() - APP_STATE.lastTelemetryAt) < 1500;
+
+  // Live mode: smoothly interpolate to ROS/telemetry targets.
+  if (telemetryFresh) {
     for (const bot of APP_STATE.robots) {
-      if (bot.targetX !== undefined) {
+      if (bot.targetX !== undefined && bot.targetY !== undefined) {
         const lerpSpeed = Math.min(1.0, dt * 10.0);
+        const oldX = bot.x;
+        const oldY = bot.y;
         bot.x += (bot.targetX - bot.x) * lerpSpeed;
         bot.y += (bot.targetY - bot.y) * lerpSpeed;
-        let diff = bot.targetTheta - bot.theta;
+
+        const dx = bot.targetX - oldX;
+        const dy = bot.targetY - oldY;
+        if (Math.hypot(dx, dy) > 0.002) bot.speed = Math.hypot(dx, dy) / Math.max(dt, 0.001);
+
+        let diff = (bot.targetTheta ?? bot.theta) - bot.theta;
         while (diff > Math.PI) diff -= 2 * Math.PI;
         while (diff < -Math.PI) diff += 2 * Math.PI;
         bot.theta += diff * lerpSpeed;
       }
+      updateTaskProgressFromRobot(bot);
     }
+
     updateUberDirectionCard();
     return;
   }
 
+  // Standalone/demo mode. The fleet keeps moving even without ROS.
   for (const t of APP_STATE.tasks) {
     if (t.status === 'PICKUP_WAIT' || t.status === 'DROPOFF_WAIT') {
       if (t.dwell_remaining > 0) {
         t.dwell_remaining = Math.max(0, t.dwell_remaining - dt * APP_STATE.simSpeed);
-        if (t.dwell_remaining === 0) {
-          advanceTaskDwellComplete(t);
-        }
+        if (t.dwell_remaining === 0) advanceTaskDwellComplete(t);
       }
     }
   }
@@ -1398,35 +1728,366 @@ function updateSimulationEngine(dt) {
     if (bot.isCharging) {
       bot.battery = Math.min(100, bot.battery + dt * 2.0 * APP_STATE.simSpeed);
     } else {
-      bot.battery = Math.max(0, bot.battery - dt * 0.08 * APP_STATE.simSpeed);
+      bot.battery = Math.max(5, bot.battery - dt * 0.08 * APP_STATE.simSpeed);
+    }
+
+    if (!bot.path || bot.path.length === 0 || bot.pathIdx >= bot.path.length) {
+      if (bot.taskId) {
+        // A task route should always exist; rebuild it if it was lost.
+        const task = APP_STATE.tasks.find(t => t.task_id === bot.taskId);
+        if (task) {
+          const target = (bot.state || '').includes('DROPOFF') ? task.dropoff : task.pickup;
+          bot.path = generateNavPath(bot.x, bot.y, target.x, target.y);
+          bot.pathIdx = 0;
+        }
+      } else {
+        assignIdlePatrolPath(bot);
+      }
     }
 
     if (bot.path && bot.path.length > 0 && bot.pathIdx < bot.path.length) {
       const targetWp = bot.path[bot.pathIdx];
       const dx = targetWp.x - bot.x;
       const dy = targetWp.y - bot.y;
-      const dist = Math.sqrt(dx * dx + dy * dy);
+      const dist = Math.hypot(dx, dy);
 
       if (dist < 0.25) {
+        bot.x = targetWp.x;
+        bot.y = targetWp.y;
         bot.pathIdx++;
+
         if (bot.pathIdx >= bot.path.length) {
-          handleRobotArrival(bot);
+          if (bot.taskId) {
+            handleRobotArrival(bot);
+          } else {
+            // Continuous patrol for robots that currently have no task.
+            assignIdlePatrolPath(bot);
+          }
         }
       } else {
         const angle = Math.atan2(dy, dx);
         bot.theta = angle;
-        const step = (bot.speed || 0.8) * dt * APP_STATE.simSpeed;
+
+        // Give every moving demo robot a realistic cruising speed.
+        if (!bot.speed || bot.speed < 0.15) bot.speed = 0.75 + (bot.id.charCodeAt(6) % 4) * 0.08;
+
+        const step = bot.speed * dt * APP_STATE.simSpeed;
+        const prevX = bot.x;
+        const prevY = bot.y;
         bot.x += Math.cos(angle) * Math.min(step, dist);
         bot.y += Math.sin(angle) * Math.min(step, dist);
 
         const hx = Math.min(44, Math.max(0, Math.floor(bot.x + 22.5)));
         const hy = Math.min(59, Math.max(0, Math.floor(bot.y + 30.0)));
-        APP_STATE.heatmapGrid[hy][hx] += dt * 0.4;
+        const pathWeight = Math.max(0.05, Math.min(0.65, (bot.speed || 0) * 0.4));
+        APP_STATE.heatmapGrid[hy][hx] += dt * (0.4 + pathWeight);
+
+        if (Array.isArray(bot.breadcrumbs)) {
+          bot.breadcrumbs.push({ x: bot.x, y: bot.y, t: performance.now() });
+          if (bot.breadcrumbs.length > 22) bot.breadcrumbs.shift();
+          for (const crumb of bot.breadcrumbs) {
+            const bx = Math.max(0, Math.min(59, Math.floor((crumb.x + 22.5) / 0.75)));
+            const by = Math.max(0, Math.min(44, Math.floor((crumb.y + 30.0) / 0.75)));
+            APP_STATE.heatmapGrid[by][bx] += dt * 0.08;
+          }
+        }
+
+        if (Math.hypot(bot.x - prevX, bot.y - prevY) > 0.01) {
+          bot.waitingTime = 0;
+        }
+
+        updateTaskProgressFromRobot(bot);
       }
+    }
+
+    const localSpeed = bot.speed || 0;
+    if (localSpeed < 0.25) {
+      bot.waitingTime = (bot.waitingTime || 0) + dt;
+    } else {
+      bot.waitingTime = Math.max(0, (bot.waitingTime || 0) - dt * 0.5);
     }
   }
 
+  for (let y = 0; y < APP_STATE.heatmapGrid.length; y++) {
+    for (let x = 0; x < APP_STATE.heatmapGrid[y].length; x++) {
+      APP_STATE.heatmapGrid[y][x] *= Math.max(0, 1 - dt * 0.18);
+      APP_STATE.heatmapGrid[y][x] = Math.max(0, Math.min(2.5, APP_STATE.heatmapGrid[y][x]));
+    }
+  }
+
+  updateTrafficAnalyticsSummary();
   updateUberDirectionCard();
+}
+
+function updateTaskProgressFromRobot(bot) {
+  if (!bot || !bot.taskId) return;
+  const task = APP_STATE.tasks.find(t => t.task_id === bot.taskId);
+  if (!task || !bot.path || bot.path.length < 2) return;
+
+  const completed = Math.max(0, Math.min(bot.pathIdx, bot.path.length - 1));
+  const routePct = completed / Math.max(1, bot.path.length - 1);
+
+  if (task.status === 'EN_ROUTE_PICKUP' || task.status === 'ASSIGNED') {
+    task.progress_pct = Math.max(10, Math.min(49, Math.round(10 + routePct * 39)));
+  } else if (task.status === 'EN_ROUTE_DROPOFF') {
+    task.progress_pct = Math.max(60, Math.min(89, Math.round(60 + routePct * 29)));
+  }
+}
+
+function assignIdlePatrolPath(bot) {
+  if (!bot || bot.taskId) return;
+
+  const patrolSets = [
+    [
+      { x: -19.0, y: -14.5 }, { x: -9.0, y: -14.5 },
+      { x: -9.0, y: 10.0 }, { x: -19.0, y: 10.0 }
+    ],
+    [
+      { x: 19.0, y: -14.5 }, { x: 9.0, y: -14.5 },
+      { x: 9.0, y: 10.0 }, { x: 19.0, y: 10.0 }
+    ],
+    [
+      { x: -9.0, y: -8.5 }, { x: 9.0, y: -8.5 },
+      { x: 9.0, y: 8.5 }, { x: -9.0, y: 8.5 }
+    ],
+    [
+      { x: -2.5, y: 12.5 }, { x: 2.5, y: 20.5 },
+      { x: 15.5, y: 20.5 }, { x: 15.5, y: 12.5 }
+    ]
+  ];
+
+  const index = Math.max(0, parseInt((bot.id || 'robot_1').replace(/\D/g, ''), 10) - 1) % patrolSets.length;
+  const points = patrolSets[index];
+
+  let nearest = 0;
+  let nearestDist = Infinity;
+  points.forEach((p, i) => {
+    const d = Math.hypot(bot.x - p.x, bot.y - p.y);
+    if (d < nearestDist) {
+      nearestDist = d;
+      nearest = i;
+    }
+  });
+
+  const ordered = [];
+  for (let i = 0; i < points.length; i++) {
+    ordered.push(points[(nearest + i) % points.length]);
+  }
+
+  // Return to the first point so the path is a continuous loop.
+  ordered.push(ordered[0]);
+
+  bot.path = ordered.map(p => ({ x: p.x, y: p.y }));
+  bot.pathIdx = 0;
+  bot.isCharging = false;
+  bot.state = 'PATROLLING';
+  bot.speed = 0.75 + index * 0.06;
+  bot.thought = 'Autonomous patrol • fleet ready';
+}
+
+function initializeFleetSimulation() {
+  // Bind the canonical active tasks to their assigned robots.
+  for (const bot of APP_STATE.robots) {
+    bot.targetX = bot.x;
+    bot.targetY = bot.y;
+    bot.targetTheta = bot.theta;
+    bot.breadcrumbs = bot.breadcrumbs || [];
+    bot.safe = true;
+  }
+
+  for (const task of APP_STATE.tasks) {
+    if (!task.assigned_robot_id) continue;
+    const bot = APP_STATE.robots.find(r => r.id === task.assigned_robot_id);
+    if (!bot) continue;
+
+    if (task.status === 'COMPLETED' || task.status === 'FAILED') continue;
+
+    bot.taskId = task.task_id;
+    const target = task.status.includes('DROPOFF') ? task.dropoff : task.pickup;
+    bot.state = task.status;
+    bot.speed = 0.9;
+    bot.thought = task.status.includes('DROPOFF')
+      ? `En Route Dropoff -> ${task.dropoff.station_id}`
+      : `En Route Pickup -> ${task.pickup.rack_id}`;
+    bot.path = generateNavPath(bot.x, bot.y, target.x, target.y);
+    bot.pathIdx = 0;
+  }
+
+  // Every unassigned robot gets a continuous autonomous patrol route.
+  for (const bot of APP_STATE.robots) {
+    if (!bot.taskId) assignIdlePatrolPath(bot);
+  }
+
+  // Start the first CBBA allocation shortly after the UI is ready.
+  setTimeout(() => allocateNextAnnouncedTask(), 700);
+}
+
+function updateLiveFleetUI(force = false) {
+  const now = performance.now();
+  if (!force && now - (APP_STATE.liveUiLastRender || 0) < 200) return;
+  APP_STATE.liveUiLastRender = now;
+
+  if (APP_STATE.activeTab !== 'dashboard' && APP_STATE.activeTab !== 'map-view') {
+    renderGlobalLiveFleet();
+  }
+  renderOverviewKPIs();
+  if (APP_STATE.activeTab === 'dashboard') {
+    if (APP_STATE.activeIntelTab === 'fleet') renderSidebarAmrCards();
+    if (APP_STATE.activeIntelTab === 'orders') renderIntelOrders();
+    if (APP_STATE.selectedEntity && APP_STATE.selectedEntity.type === 'amr') {
+      renderEntityInspector(APP_STATE.selectedEntity);
+    }
+  }
+  updateUberDirectionCard();
+  updateTaskSummaryMetrics();
+  updateStatisticsUI();
+
+  // Keep existing task/log screens live without rebuilding them every animation frame.
+  if (APP_STATE.activeTab === 'tasks') {
+    renderTasksTable();
+    if (APP_STATE.taskViewMode === 'cards') renderTaskCards();
+  }
+  if (APP_STATE.activeTab === 'logs') renderLogsTable();
+  if (APP_STATE.activeTab === 'dashboard') renderRecentLogsDashboard();
+}
+
+function escapeHTML(value) {
+  return String(value ?? '').replace(/[&<>"']/g, ch => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;'
+  }[ch]));
+}
+
+function initGlobalLiveFleetOverlay() {
+  if (document.getElementById('global-live-fleet')) return;
+
+  const style = document.createElement('style');
+  style.id = 'global-live-fleet-style';
+  style.textContent = `
+    #global-live-fleet {
+      position: fixed;
+      right: 18px;
+      bottom: 18px;
+      width: 360px;
+      z-index: 9999;
+      background: rgba(3, 7, 18, 0.96);
+      color: #e2e8f0;
+      border: 1px solid rgba(96,165,250,.32);
+      border-radius: 14px;
+      box-shadow: 0 18px 50px rgba(0,0,0,.42);
+      backdrop-filter: blur(12px);
+      overflow: hidden;
+      font-family: Inter, system-ui, sans-serif;
+    }
+    #global-live-fleet .glf-head {
+      display:flex; align-items:center; justify-content:space-between;
+      padding:10px 12px; border-bottom:1px solid rgba(148,163,184,.14);
+    }
+    #global-live-fleet .glf-title { font-weight:800; font-size:12px; letter-spacing:.04em; }
+    #global-live-fleet .glf-live { color:#34d399; font-size:10px; font-weight:800; }
+    #global-live-fleet .glf-actions { display:flex; gap:4px; }
+    #global-live-fleet button {
+      border:1px solid rgba(148,163,184,.25); background:#111827; color:#cbd5e1;
+      border-radius:6px; padding:3px 7px; cursor:pointer; font-size:10px;
+    }
+    #global-live-fleet button.active { background:#2563eb; color:#fff; border-color:#60a5fa; }
+    #global-live-fleet .glf-canvas-wrap { height:150px; background:#070b12; }
+    #global-live-fleet canvas { width:100%; height:100%; display:block; }
+    #global-live-fleet .glf-robots {
+      display:grid; grid-template-columns:1fr 1fr; gap:5px; padding:8px;
+      max-height:92px; overflow:auto;
+    }
+    #global-live-fleet .glf-robot {
+      display:flex; align-items:center; justify-content:space-between; gap:5px;
+      padding:5px 6px; border-radius:7px; background:rgba(15,23,42,.9);
+      font-size:9px; border:1px solid rgba(148,163,184,.08);
+    }
+    #global-live-fleet .glf-name { display:flex; align-items:center; gap:5px; font-weight:800; }
+    #global-live-fleet .glf-dot { width:7px; height:7px; border-radius:50%; flex:none; }
+    #global-live-fleet .glf-state { color:#94a3b8; }
+    #global-live-fleet.minimized { width:auto; }
+    #global-live-fleet.minimized .glf-body { display:none; }
+    #global-live-fleet.minimized .glf-head { border:0; }
+  `;
+  document.head.appendChild(style);
+
+  const panel = document.createElement('div');
+  panel.id = 'global-live-fleet';
+  panel.innerHTML = `
+    <div class="glf-head">
+      <div>
+        <div class="glf-title">● LIVE FLEET VISUALIZATION</div>
+        <div class="glf-live" id="glf-connection">STANDALONE SIMULATION</div>
+      </div>
+      <div class="glf-actions">
+        <button id="glf-2d" class="active">2D</button>
+        <button id="glf-3d">3D</button>
+        <button id="glf-minimize">—</button>
+      </div>
+    </div>
+    <div class="glf-body">
+      <div class="glf-canvas-wrap"><canvas id="glf-canvas"></canvas></div>
+      <div class="glf-robots" id="glf-robots"></div>
+    </div>
+  `;
+  document.body.appendChild(panel);
+
+  const glf2d = document.getElementById('glf-2d');
+  const glf3d = document.getElementById('glf-3d');
+  glf2d.addEventListener('click', () => {
+    APP_STATE.viewMode = '2D';
+    glf2d.classList.add('active');
+    glf3d.classList.remove('active');
+    document.getElementById('dash-btn-2d')?.classList.add('active');
+    document.getElementById('dash-btn-3d')?.classList.remove('active');
+    document.getElementById('map-btn-2d')?.classList.add('active');
+    document.getElementById('map-btn-3d')?.classList.remove('active');
+  });
+  glf3d.addEventListener('click', () => {
+    APP_STATE.viewMode = '3D';
+    glf3d.classList.add('active');
+    glf2d.classList.remove('active');
+    document.getElementById('dash-btn-3d')?.classList.add('active');
+    document.getElementById('dash-btn-2d')?.classList.remove('active');
+    document.getElementById('map-btn-3d')?.classList.add('active');
+    document.getElementById('map-btn-2d')?.classList.remove('active');
+  });
+  document.getElementById('glf-minimize').addEventListener('click', () => {
+    panel.classList.toggle('minimized');
+  });
+}
+
+function renderGlobalLiveFleet() {
+  const canvas = document.getElementById('glf-canvas');
+  const list = document.getElementById('glf-robots');
+  const connection = document.getElementById('glf-connection');
+  if (!canvas || !list) return;
+
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  const w = Math.max(1, rect.width);
+  const h = Math.max(1, rect.height);
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  drawWarehouseScene(ctx, w, h, APP_STATE.viewMode);
+
+  const fresh = APP_STATE.isLiveConnected &&
+    APP_STATE.lastTelemetryAt > 0 &&
+    Date.now() - APP_STATE.lastTelemetryAt < 1500;
+  if (connection) connection.textContent = fresh ? 'ROS / TELEMETRY CONNECTED' : 'STANDALONE SIMULATION';
+
+  list.innerHTML = APP_STATE.robots.map(bot => `
+    <div class="glf-robot">
+      <span class="glf-name">
+        <span class="glf-dot" style="background:${escapeHTML(bot.color || '#60a5fa')}"></span>
+        ${escapeHTML(bot.name)}
+      </span>
+      <span class="glf-state">${escapeHTML(bot.state || 'IDLE')} • ${Number(bot.speed || 0).toFixed(1)}m/s</span>
+    </div>
+  `).join('');
 }
 
 function handleRobotArrival(bot) {
@@ -1571,7 +2232,7 @@ function generateNavPath(sx, sy, gx, gy) {
 function generateRandomTaskFromNode() {
   generatedTaskCounter++;
   const taskId = `rnd_task_${generatedTaskCounter.toString().padStart(3, '0')}`;
-  
+
   // Pick two distinct points from SAFE_AISLE_POINTS (Replicating RandomTaskGeneratorNode)
   const pIdx1 = Math.floor(Math.random() * SAFE_AISLE_POINTS.length);
   let pIdx2 = Math.floor(Math.random() * SAFE_AISLE_POINTS.length);
@@ -1641,15 +2302,15 @@ function renderTasksTable() {
 
   const filtered = APP_STATE.tasks.filter(t => {
     const matchesRun = filterRun === 'ALL' || t.run_id === filterRun;
-    const matchesSearch = t.task_id.toLowerCase().includes(search) || 
-      (t.pickup && t.pickup.rack_id && t.pickup.rack_id.toLowerCase().includes(search)) || 
-      (t.dropoff && t.dropoff.station_id && t.dropoff.station_id.toLowerCase().includes(search)) || 
+    const matchesSearch = t.task_id.toLowerCase().includes(search) ||
+      (t.pickup && t.pickup.rack_id && t.pickup.rack_id.toLowerCase().includes(search)) ||
+      (t.dropoff && t.dropoff.station_id && t.dropoff.station_id.toLowerCase().includes(search)) ||
       (t.assigned_robot_id && t.assigned_robot_id.toLowerCase().includes(search)) ||
       (t.pickup && t.pickup.item_type && t.pickup.item_type.toLowerCase().includes(search)) ||
       (t.run_id && t.run_id.toLowerCase().includes(search));
 
     const matchesStatus = filterStatus === 'ALL' || t.status === filterStatus;
-    
+
     let matchesPriority = true;
     if (filterPriority === 'CRITICAL') matchesPriority = t.priority >= 80;
     else if (filterPriority === 'HIGH') matchesPriority = t.priority >= 60 && t.priority < 80;
@@ -1679,7 +2340,7 @@ function renderTasksTable() {
       dwellHTML = `<span class="dwell-badge dwell-pulse">⏳ ${(t.dwell_remaining || 3.0).toFixed(1)}s dwell</span>`;
     }
 
-    const assignedTag = t.assigned_robot_id 
+    const assignedTag = t.assigned_robot_id
       ? `<strong style="color: ${ROBOT_COLOR_MAP[t.assigned_robot_id] || '#2563eb'}; font-family: var(--font-mono);">${t.assigned_robot_id}</strong>`
       : `<span style="color: #94a3b8; font-style: italic;">Auctioning...</span>`;
 
@@ -1853,7 +2514,7 @@ function updateTaskSummaryMetrics() {
   if (navCount) navCount.textContent = APP_STATE.tasks.length;
 }
 
-window.boostTaskPriority = function(taskId) {
+window.boostTaskPriority = function (taskId) {
   const t = APP_STATE.tasks.find(x => x.task_id === taskId);
   if (t) {
     t.priority = 100;
@@ -1866,7 +2527,7 @@ window.boostTaskPriority = function(taskId) {
   }
 };
 
-window.inspectTaskJSON = function(taskId) {
+window.inspectTaskJSON = function (taskId) {
   const t = APP_STATE.tasks.find(x => x.task_id === taskId);
   if (!t) return;
 
@@ -1934,7 +2595,7 @@ function renderLogsTable() {
 
   tbody.innerHTML = displayed.map(l => {
     const robotColor = ROBOT_COLOR_MAP[l.robot] || '#64748b';
-    
+
     const chipsHTML = (l.chips && l.chips.length > 0) ? `
       <div class="decision-chips-wrap">
         ${l.chips.map(c => `
@@ -1971,12 +2632,27 @@ function renderRecentLogsDashboard() {
   const container = document.getElementById('dash-recent-logs');
   if (!container) return;
 
-  container.innerHTML = APP_STATE.logs.slice(0, 4).map(l => `
-    <div class="event-snippet">
-      <span class="event-time">[${l.time}]</span>
-      <span class="event-text"><strong style="color: ${ROBOT_COLOR_MAP[l.robot] || '#2563eb'}">${l.robot}:</strong> ${l.description}</span>
-    </div>
-  `).join('');
+  const filter = APP_STATE.eventFilter || 'ALL';
+  const filtered = (APP_STATE.logs || []).filter(l => {
+    if (filter === 'ALL') return true;
+    if (filter === 'FLEET') return l.category === 'CORRIDOR_MUTEX' || l.category === 'WHCA_ROUTING' || l.category === 'QUORUM_CONSENSUS';
+    if (filter === 'ORDERS') return l.category === 'CBBA_AUCTION' || l.category === 'TASK_LIFECYCLE';
+    if (filter === 'SAFETY') return l.category === 'SAFETY_ALERT';
+    return true;
+  });
+
+  container.innerHTML = filtered.slice(0, 6).map(l => {
+    const sevClass = l.status === 'Emergency' ? 'sev-emergency' : l.status === 'Warning' ? 'sev-warning' : l.status === 'Success' ? 'sev-success' : '';
+    const catShort = String(l.category || 'EVENT').replace('QUORUM_CONSENSUS', 'QUORUM').replace('CORRIDOR_MUTEX', 'MUTEX').replace('TASK_LIFECYCLE', 'ORDER').replace('CBBA_AUCTION', 'CBBA').replace('WHCA_ROUTING', 'WHCA*').replace('SAFETY_ALERT', 'SAFETY');
+    return `
+      <div class="cc-event-row ${sevClass}">
+        <span class="cc-ev-time">${escapeHTML(l.time || '--:--')}</span>
+        <span class="cc-ev-cat">${escapeHTML(catShort)}</span>
+        <span class="cc-ev-entity">${escapeHTML(l.robot || 'FLEET')}</span>
+        <span class="cc-ev-desc" title="${escapeHTML(l.description)}">${escapeHTML(l.description)}</span>
+      </div>
+    `;
+  }).join('') || '<div class="cc-ec-meta" style="padding:6px;">No matching events in stream.</div>';
 }
 
 function renderSidebarAmrCards() {
@@ -1985,27 +2661,35 @@ function renderSidebarAmrCards() {
 
   container.innerHTML = APP_STATE.robots.map(bot => {
     const isSelected = bot.id === APP_STATE.selectedRobotId;
+    const batt = Math.round(bot.battery || 0);
+    const battColor = batt > 50 ? '#10b981' : batt > 25 ? '#f59e0b' : '#ef4444';
+    const isActive = bot.state && bot.state !== 'IDLE' && bot.state !== 'CHARGING';
+    const pillClass = bot.isCharging ? 'amber' : isActive ? 'green' : '';
+    const util = isActive ? Math.min(100, Math.round(62 + (bot.speed || 0) * 32)) : 12;
     return `
-      <div class="amr-card-item ${isSelected ? 'selected' : ''}" onclick="selectAmr('${bot.id}')">
-        <div class="amr-card-head">
-          <span class="amr-name-tag">
-            <span class="amr-color-dot" style="background: ${bot.color};"></span>
-            ${bot.name}
+      <div class="amr-card-item ${isSelected ? 'selected' : ''}" onclick="focusDigitalTwinEntity('amr','${bot.id}')">
+        <div class="cc-ec-head">
+          <span class="cc-ec-title">
+            <span class="amr-color-dot" style="background:${bot.color};"></span>
+            ${escapeHTML(bot.name.toUpperCase())}
           </span>
-          <span class="amr-battery-val" style="color: ${bot.battery > 50 ? '#10b981' : '#f59e0b'}">
-            ${bot.isCharging ? '⚡ ' : ''}${Math.round(bot.battery)}%
-          </span>
+          <span class="cc-ec-pill ${pillClass}">${escapeHTML(bot.state || 'IDLE')}</span>
         </div>
-        <div class="amr-card-body">
-          <span>State: <strong>${bot.state}</strong></span>
-          <span>Speed: <strong>${(bot.speed || 0.8).toFixed(2)} m/s</strong></span>
+        <div class="cc-ec-meta">
+          <span>Task: <strong>${escapeHTML(bot.taskId || 'Standby')}</strong></span>
+          <span>Speed: <strong>${(bot.speed || 0).toFixed(2)} m/s</strong></span>
         </div>
+        <div class="cc-ec-meta">
+          <span>Battery: <strong style="color:${battColor}">${bot.isCharging ? '⚡ ' : ''}${batt}%</strong></span>
+          <span>Util (est): <strong>${util}%</strong></span>
+        </div>
+        <div class="cc-bar-track"><div class="cc-bar-fill" style="width:${batt}%;background:${battColor};"></div></div>
       </div>
     `;
   }).join('');
 }
 
-window.selectAmr = function(id) {
+window.selectAmr = function (id) {
   APP_STATE.selectedRobotId = id;
   renderSidebarAmrCards();
   updateUberDirectionCard();
@@ -2023,7 +2707,7 @@ function updateUberDirectionCard() {
   if (!nameElem || !activeBot) return;
 
   nameElem.textContent = `${activeBot.name.toUpperCase()} (${activeBot.state || 'IDLE'})`;
-  
+
   const activeTask = APP_STATE.tasks.find(t => t.task_id === activeBot.taskId);
   if (activeTask) {
     const isDropoff = (activeBot.state || '').includes('DROPOFF') || (activeTask.status || '').includes('DROPOFF');
@@ -2042,42 +2726,172 @@ function updateUberDirectionCard() {
   battElem.textContent = `${Math.round(activeBot.battery || 100)}%`;
 }
 
+function updateTrafficAnalyticsSummary() {
+  const robots = APP_STATE.robots.filter(bot => typeof bot.x === 'number' && typeof bot.y === 'number');
+  const grid = APP_STATE.heatmapGrid || [];
+  const cols = grid[0]?.length || 60;
+  const rows = grid.length || 45;
+
+  let totalDensity = 0;
+  let maxDensity = 0;
+  const hotspots = [];
+  const bottlenecks = [];
+
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < cols; x++) {
+      const value = Number(grid[y]?.[x] || 0);
+      totalDensity += value;
+      if (value > maxDensity) maxDensity = value;
+
+      if (value > 0.85) {
+        const worldX = -22.5 + (x / cols) * 45;
+        const worldY = -30 + (y / rows) * 60;
+        const nearby = robots.filter(bot => Math.hypot(bot.x - worldX, bot.y - worldY) < 3.2);
+        hotspots.push({ x: worldX, y: worldY, score: Math.min(100, value * 100), robots: nearby.length });
+      }
+    }
+  }
+
+  for (const bot of robots) {
+    const local = robots.filter(other => Math.hypot(other.x - bot.x, other.y - bot.y) < 3.0);
+    if (local.length >= 2 && (bot.speed || 0) < 0.55) {
+      const avgSpeed = local.reduce((sum, item) => sum + (item.speed || 0), 0) / local.length;
+      const avgWait = local.reduce((sum, item) => sum + (item.waitingTime || 0), 0) / local.length;
+      bottlenecks.push({
+        id: bot.id,
+        x: bot.x,
+        y: bot.y,
+        speed: avgSpeed,
+        wait: avgWait,
+        robots: local.length
+      });
+    }
+  }
+
+  const avgDensity = grid.length && grid[0]?.length ? (totalDensity / (grid.length * grid[0].length)) : 0;
+  TRAFFIC_ANALYTICS.hotspots = hotspots.slice(0, 3);
+  TRAFFIC_ANALYTICS.bottlenecks = bottlenecks.slice(0, 3);
+  TRAFFIC_ANALYTICS.summary = {
+    activeRobots: robots.length,
+    avgDensity: Math.max(0, Math.min(100, avgDensity * 100)),
+    hotspots: TRAFFIC_ANALYTICS.hotspots.length,
+    bottlenecks: TRAFFIC_ANALYTICS.bottlenecks.length,
+    avgWait: robots.reduce((sum, bot) => sum + (bot.waitingTime || 0), 0) / Math.max(1, robots.length)
+  };
+
+  const panel = document.getElementById('traffic-analytics-panel');
+  if (!panel) return;
+
+  const hotspotText = TRAFFIC_ANALYTICS.hotspots.length
+    ? `⚠ ${TRAFFIC_ANALYTICS.hotspots[0].score.toFixed(0)}/100 near ${TRAFFIC_ANALYTICS.hotspots[0].x.toFixed(1)}, ${TRAFFIC_ANALYTICS.hotspots[0].y.toFixed(1)}`
+    : 'No active hotspot';
+
+  const bottleneckText = TRAFFIC_ANALYTICS.bottlenecks.length
+    ? `⚠ Detected bottleneck in ${TRAFFIC_ANALYTICS.bottlenecks[0].id}`
+    : 'No active bottleneck';
+
+  panel.innerHTML = `
+    <div class="traffic-summary-item">
+      <span class="traffic-summary-label">Active Robots</span>
+      <span class="traffic-summary-value">${TRAFFIC_ANALYTICS.summary.activeRobots}</span>
+    </div>
+    <div class="traffic-summary-item">
+      <span class="traffic-summary-label">Avg Density</span>
+      <span class="traffic-summary-value">${TRAFFIC_ANALYTICS.summary.avgDensity.toFixed(0)}%</span>
+    </div>
+    <div class="traffic-summary-item">
+      <span class="traffic-summary-label">Hotspots</span>
+      <span class="traffic-summary-value">${TRAFFIC_ANALYTICS.summary.hotspots}</span>
+    </div>
+    <div class="traffic-summary-item">
+      <span class="traffic-summary-label">Bottlenecks</span>
+      <span class="traffic-summary-value">${TRAFFIC_ANALYTICS.summary.bottlenecks}</span>
+    </div>
+    <div class="traffic-summary-item">
+      <span class="traffic-summary-label">Avg Wait</span>
+      <span class="traffic-summary-value">${TRAFFIC_ANALYTICS.summary.avgWait.toFixed(1)}s</span>
+    </div>
+    <div class="traffic-summary-alert">${hotspotText}</div>
+    <div class="traffic-summary-alert" style="border-color: rgba(239,68,68,0.4); color:#fca5a5;">${bottleneckText}</div>
+  `;
+}
+
 function renderStaticHeatmap() {
   if (!heatCtx || !heatmapCanvas) return;
   const rect = heatmapCanvas.getBoundingClientRect();
   heatCtx.clearRect(0, 0, rect.width, rect.height);
-
-  heatCtx.fillStyle = '#f8fafc';
+  heatCtx.fillStyle = '#020617';
   heatCtx.fillRect(0, 0, rect.width, rect.height);
+
+  updateTrafficAnalyticsSummary();
+
+  const cols = APP_STATE.heatmapGrid[0]?.length || 60;
+  const rows = APP_STATE.heatmapGrid.length || 45;
+  const cellW = rect.width / cols;
+  const cellH = rect.height / rows;
+
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < cols; x++) {
+      const intensity = Number(APP_STATE.heatmapGrid[y]?.[x] || 0);
+      const norm = Math.min(1, Math.max(0, intensity / 2.5));
+      let color = 'rgba(20, 184, 166, 0.10)';
+
+      if (norm < 0.2) color = 'rgba(54, 94, 160, 0.07)';
+      else if (norm < 0.45) color = 'rgba(250, 204, 21, 0.20)';
+      else if (norm < 0.7) color = 'rgba(251, 146, 60, 0.38)';
+      else color = 'rgba(239, 68, 68, 0.62)';
+
+      heatCtx.fillStyle = color;
+      heatCtx.fillRect(x * cellW, y * cellH, cellW + 1, cellH + 1);
+    }
+  }
 
   for (const s of WAREHOUSE_CONFIG.shelves) {
     const p = projectWorld(s.x, s.y, 0, rect.width, rect.height, '2D');
-    heatCtx.fillStyle = '#e2e8f0';
+    heatCtx.fillStyle = 'rgba(226, 232, 240, 0.85)';
     heatCtx.fillRect(p.x - 12, p.y - 4, 24, 8);
   }
 
-  const hotPoints = [
-    { x: -9.0, y: -10.0, intensity: 0.9 },
-    { x: 9.0, y: -10.0, intensity: 0.8 },
-    { x: -9.0, y: 10.0, intensity: 0.7 },
-    { x: 9.0, y: 10.0, intensity: 0.85 },
-    { x: 0.0, y: -28.5, intensity: 0.95 },
-    { x: -15.67, y: 0.0, intensity: 0.5 },
-    { x: 15.67, y: 0.0, intensity: 0.6 }
+  const corridorDefs = [
+    { x: -9, y: -10, w: 2.2, h: 22, label: 'Aisle A-03' },
+    { x: 9, y: -10, w: 2.2, h: 22, label: 'Aisle A-07' },
+    { x: 0, y: -10, w: 24, h: 2.2, label: 'North Corridor' },
+    { x: 0, y: 10, w: 24, h: 2.2, label: 'South Corridor' }
   ];
 
-  for (const hp of hotPoints) {
-    const p = projectWorld(hp.x, hp.y, 0, rect.width, rect.height, '2D');
-    const rad = 45 * hp.intensity;
-    const grad = heatCtx.createRadialGradient(p.x, p.y, 4, p.x, p.y, rad);
-    grad.addColorStop(0, 'rgba(239, 68, 68, 0.6)');
-    grad.addColorStop(0.5, 'rgba(251, 146, 60, 0.4)');
-    grad.addColorStop(1, 'rgba(254, 240, 138, 0)');
+  for (const corridor of corridorDefs) {
+    const p1 = projectWorld(corridor.x, corridor.y, 0, rect.width, rect.height, '2D');
+    const widthPx = Math.abs(projectWorld(corridor.x + corridor.w / 2, corridor.y, 0, rect.width, rect.height, '2D').x - projectWorld(corridor.x - corridor.w / 2, corridor.y, 0, rect.width, rect.height, '2D').x);
+    const heightPx = Math.abs(projectWorld(corridor.x, corridor.y + corridor.h / 2, 0, rect.width, rect.height, '2D').y - projectWorld(corridor.x, corridor.y - corridor.h / 2, 0, rect.width, rect.height, '2D').y);
+    heatCtx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+    heatCtx.lineWidth = 1;
+    heatCtx.strokeRect(p1.x - widthPx / 2, p1.y - heightPx / 2, widthPx, heightPx);
+  }
 
+  for (const hotspot of TRAFFIC_ANALYTICS.hotspots) {
+    const p = projectWorld(hotspot.x, hotspot.y, 0, rect.width, rect.height, '2D');
+    const rad = 30 + hotspot.score * 0.45;
+    const grad = heatCtx.createRadialGradient(p.x, p.y, 4, p.x, p.y, rad);
+    grad.addColorStop(0, 'rgba(248, 113, 113, 0.55)');
+    grad.addColorStop(0.5, 'rgba(251, 146, 60, 0.28)');
+    grad.addColorStop(1, 'rgba(239, 68, 68, 0)');
     heatCtx.fillStyle = grad;
     heatCtx.beginPath();
     heatCtx.arc(p.x, p.y, rad, 0, Math.PI * 2);
     heatCtx.fill();
+  }
+
+  const flowLines = APP_STATE.robots.filter(bot => typeof bot.x === 'number' && typeof bot.y === 'number' && (bot.speed || 0) > 0.2);
+  for (const bot of flowLines) {
+    const p = projectWorld(bot.x, bot.y, 0, rect.width, rect.height, '2D');
+    const dx = Math.cos(bot.theta || 0) * 12;
+    const dy = Math.sin(bot.theta || 0) * 12;
+    heatCtx.strokeStyle = 'rgba(125, 211, 252, 0.45)';
+    heatCtx.lineWidth = 1.2;
+    heatCtx.beginPath();
+    heatCtx.moveTo(p.x, p.y);
+    heatCtx.lineTo(p.x + dx, p.y + dy);
+    heatCtx.stroke();
   }
 }
 
@@ -2237,27 +3051,87 @@ function animLoop(timestamp) {
 
   updateSimulationEngine(dt);
 
-  if (dashCtx && dashCanvas && APP_STATE.activeTab === 'dashboard') {
-    const cWidth = dashCanvas.width / window.devicePixelRatio;
-    const cHeight = dashCanvas.height / window.devicePixelRatio;
+  if (APP_STATE.viewMode === '2D' && dashCtx && dashCanvas && APP_STATE.activeTab === 'dashboard') {
+    const dpr = window.devicePixelRatio || 1;
+    const cWidth = dashCanvas.width / dpr;
+    const cHeight = dashCanvas.height / dpr;
     drawWarehouseScene(dashCtx, cWidth, cHeight, APP_STATE.viewMode);
   }
 
-  if (fullCtx && fullCanvas && APP_STATE.activeTab === 'map-view') {
-    const cWidth = fullCanvas.width / window.devicePixelRatio;
-    const cHeight = fullCanvas.height / window.devicePixelRatio;
+  if (APP_STATE.viewMode === '2D' && fullCtx && fullCanvas && APP_STATE.activeTab === 'map-view') {
+    const dpr = window.devicePixelRatio || 1;
+    const cWidth = fullCanvas.width / dpr;
+    const cHeight = fullCanvas.height / dpr;
     drawWarehouseScene(fullCtx, cWidth, cHeight, APP_STATE.viewMode);
   }
+  // Update real 3D Babylon.js warehouse
+  if (
+    window.Warehouse3D &&
+    typeof window.Warehouse3D.updateRobots === 'function' &&
+    APP_STATE.viewMode === '3D'
+  ) {
+    window.Warehouse3D.updateRobots(APP_STATE.robots);
+  }
+
+  // UI refresh is throttled; canvas rendering is capped at TARGET_FPS.
+  updateLiveFleetUI();
 }
 
 window.addEventListener('DOMContentLoaded', () => {
+  initDigitalTwinData();
   initNavigation();
+  initCommandCenterUI();
   resizeActiveCanvases();
+
+  const hasBabylon = Boolean(window.BABYLON && window.Warehouse3D && typeof window.Warehouse3D.init === 'function');
+  if (hasBabylon) {
+    try {
+      window.Warehouse3D.init('babylonWarehouse3D');
+      window.Warehouse3D.syncDigitalTwinEntities?.();
+      APP_STATE.viewMode = '3D';
+      document.getElementById('dash-btn-3d')?.classList.add('active');
+      document.getElementById('dash-btn-2d')?.classList.remove('active');
+      document.getElementById('map-btn-3d')?.classList.add('active');
+      document.getElementById('map-btn-2d')?.classList.remove('active');
+      if (dashCanvas) dashCanvas.style.display = 'none';
+      if (fullCanvas) fullCanvas.style.display = 'none';
+      syncBabylonMount();
+    } catch (err) {
+      console.warn('[DigitalTwin] Falling back to 2D canvas:', err);
+      APP_STATE.viewMode = '2D';
+      document.getElementById('dash-btn-2d')?.classList.add('active');
+      document.getElementById('dash-btn-3d')?.classList.remove('active');
+      if (dashCanvas) dashCanvas.style.display = 'block';
+    }
+  } else {
+    APP_STATE.viewMode = '2D';
+    document.getElementById('dash-btn-2d')?.classList.add('active');
+    document.getElementById('dash-btn-3d')?.classList.remove('active');
+    const lbl = document.getElementById('dash-map-mode-label');
+    if (lbl) lbl.textContent = 'LIVE · 2D TOP DOWN';
+    if (dashCanvas) dashCanvas.style.display = 'block';
+  }
+
   setupTaskModal();
 
+  // Persistent live fleet visualization is shown on secondary tabs only.
+  initGlobalLiveFleetOverlay();
+  syncGlobalOverlayVisibility();
+
   updateTaskSummaryMetrics();
+  renderOverviewKPIs();
   renderSidebarAmrCards();
+  renderIntelOrders();
+  renderIntelWorkforce();
+  renderIntelYard();
+  renderIntelInventory();
   renderRecentLogsDashboard();
+  updateStatisticsUI();
+  updateConnectionStatus(false);
+
+  // Make the four demo AMRs move immediately while preserving live ROS override.
+  initializeFleetSimulation();
+  updateLiveFleetUI(true);
 
   // Ingest definitive real dataset runs
   loadDatasetTasksAndMetrics();
@@ -2267,3 +3141,1251 @@ window.addEventListener('DOMContentLoaded', () => {
 
   requestAnimationFrame(animLoop);
 });
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+/* =========================================================
+   MAP INTERACTION — ZOOM / PAN / RECENTER
+   ========================================================= */
+
+(function initMapInteraction() {
+
+  const mapCanvas =
+    document.getElementById("dashWarehouseCanvas") ||
+    document.querySelector("canvas");
+
+  if (!mapCanvas) return;
+
+  const mapState = {
+    zoom: 1,
+    minZoom: 0.65,
+    maxZoom: 2.4,
+
+    panX: 0,
+    panY: 0,
+
+    dragging: false,
+    startX: 0,
+    startY: 0,
+    startPanX: 0,
+    startPanY: 0
+  };
+
+  window.AM_CORD_MAP_STATE = mapState;
+
+  function applyMapTransform() {
+
+    /*
+     * Keep this state available to the existing renderer.
+     * Existing world -> canvas projection can consume these values.
+     */
+
+    mapCanvas.dataset.zoom = mapState.zoom;
+    mapCanvas.dataset.panX = mapState.panX;
+    mapCanvas.dataset.panY = mapState.panY;
+
+    mapCanvas.style.cursor =
+      mapState.dragging ? "grabbing" : "grab";
+
+    if (typeof window.renderWarehouse === "function") {
+      window.renderWarehouse();
+    }
+  }
+
+  function zoomAt(delta) {
+
+    const oldZoom = mapState.zoom;
+
+    mapState.zoom = Math.min(
+      mapState.maxZoom,
+      Math.max(
+        mapState.minZoom,
+        mapState.zoom + delta
+      )
+    );
+
+    if (oldZoom !== mapState.zoom) {
+      applyMapTransform();
+    }
+  }
+
+  mapCanvas.addEventListener("wheel", function (event) {
+
+    event.preventDefault();
+
+    const direction = event.deltaY < 0 ? 0.1 : -0.1;
+
+    zoomAt(direction);
+
+  }, { passive: false });
+
+  mapCanvas.addEventListener("mousedown", function (event) {
+
+    mapState.dragging = true;
+
+    mapState.startX = event.clientX;
+    mapState.startY = event.clientY;
+
+    mapState.startPanX = mapState.panX;
+    mapState.startPanY = mapState.panY;
+
+    applyMapTransform();
+  });
+
+  window.addEventListener("mousemove", function (event) {
+
+    if (!mapState.dragging) return;
+
+    mapState.panX =
+      mapState.startPanX +
+      (event.clientX - mapState.startX);
+
+    mapState.panY =
+      mapState.startPanY +
+      (event.clientY - mapState.startY);
+
+    applyMapTransform();
+  });
+
+  window.addEventListener("mouseup", function () {
+
+    if (!mapState.dragging) return;
+
+    mapState.dragging = false;
+
+    applyMapTransform();
+  });
+
+  /* Touch support */
+
+  let touchStart = null;
+
+  mapCanvas.addEventListener("touchstart", function (event) {
+
+    if (event.touches.length !== 1) return;
+
+    const touch = event.touches[0];
+
+    touchStart = {
+      x: touch.clientX,
+      y: touch.clientY,
+      panX: mapState.panX,
+      panY: mapState.panY
+    };
+
+  }, { passive: true });
+
+  mapCanvas.addEventListener("touchmove", function (event) {
+
+    if (!touchStart || event.touches.length !== 1) return;
+
+    const touch = event.touches[0];
+
+    mapState.panX =
+      touchStart.panX +
+      touch.clientX -
+      touchStart.x;
+
+    mapState.panY =
+      touchStart.panY +
+      touch.clientY -
+      touchStart.y;
+
+    applyMapTransform();
+
+  }, { passive: true });
+
+  mapCanvas.addEventListener("touchend", function () {
+    touchStart = null;
+  });
+
+  /* Recenter */
+
+  window.recenterFleetMap = function () {
+
+    mapState.zoom = 1;
+    mapState.panX = 0;
+    mapState.panY = 0;
+
+    applyMapTransform();
+  };
+
+})();
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+/* =========================================================
+   REAL-TIME TRAFFIC DENSITY
+   Uses current AMR positions
+   ========================================================= */
+
+window.AM_CORD_TRAFFIC = {
+  enabled: false,
+  zones: []
+};
+
+function calculateTrafficDensity() {
+
+  const robots =
+    window.APP_STATE?.robots ||
+    [];
+
+  const zones = [];
+
+  const radius = 5;
+
+  for (let i = 0; i < robots.length; i++) {
+
+    const robot = robots[i];
+
+    if (
+      typeof robot.x !== "number" ||
+      typeof robot.y !== "number"
+    ) {
+      continue;
+    }
+
+    let nearby = 0;
+
+    for (let j = 0; j < robots.length; j++) {
+
+      if (i === j) continue;
+
+      const other = robots[j];
+
+      if (
+        typeof other.x !== "number" ||
+        typeof other.y !== "number"
+      ) {
+        continue;
+      }
+
+      const dx = robot.x - other.x;
+      const dy = robot.y - other.y;
+
+      const distance =
+        Math.sqrt(dx * dx + dy * dy);
+
+      if (distance <= radius) {
+        nearby++;
+      }
+    }
+
+    const density =
+      Math.min(1, nearby / 3);
+
+    zones.push({
+      x: robot.x,
+      y: robot.y,
+      density,
+      robotId: robot.id,
+      nearby
+    });
+  }
+
+  window.AM_CORD_TRAFFIC.zones = zones;
+
+  return zones;
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+function toggleTrafficCongestion() {
+
+  window.AM_CORD_TRAFFIC.enabled =
+    !window.AM_CORD_TRAFFIC.enabled;
+
+  const button =
+    document.querySelector(".traffic-toggle");
+
+  if (button) {
+    button.classList.toggle(
+      "active",
+      window.AM_CORD_TRAFFIC.enabled
+    );
+  }
+
+  if (typeof window.renderWarehouse === "function") {
+    window.renderWarehouse();
+  }
+}
+
+window.toggleTrafficCongestion =
+  toggleTrafficCongestion;
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+function drawTrafficHeatmap(
+  ctx,
+  projectFunction,
+  width,
+  height,
+  mode
+) {
+
+  if (
+    !window.AM_CORD_TRAFFIC ||
+    !window.AM_CORD_TRAFFIC.enabled
+  ) {
+    return;
+  }
+
+  const zones =
+    calculateTrafficDensity();
+
+  for (const zone of zones) {
+
+    const point = projectFunction(
+      zone.x,
+      zone.y,
+      0,
+      width,
+      height,
+      mode
+    );
+
+    if (!point) continue;
+
+    const radius =
+      22 + zone.density * 32;
+
+    const gradient =
+      ctx.createRadialGradient(
+        point.x,
+        point.y,
+        0,
+        point.x,
+        point.y,
+        radius
+      );
+
+    if (zone.density >= 0.75) {
+
+      gradient.addColorStop(
+        0,
+        "rgba(239,68,68,0.42)"
+      );
+
+      gradient.addColorStop(
+        1,
+        "rgba(239,68,68,0)"
+      );
+
+    } else if (zone.density >= 0.35) {
+
+      gradient.addColorStop(
+        0,
+        "rgba(245,158,11,0.35)"
+      );
+
+      gradient.addColorStop(
+        1,
+        "rgba(245,158,11,0)"
+      );
+
+    } else {
+
+      gradient.addColorStop(
+        0,
+        "rgba(34,197,94,0.25)"
+      );
+
+      gradient.addColorStop(
+        1,
+        "rgba(34,197,94,0)"
+      );
+    }
+
+    ctx.beginPath();
+
+    ctx.fillStyle = gradient;
+
+    ctx.arc(
+      point.x,
+      point.y,
+      radius,
+      0,
+      Math.PI * 2
+    );
+
+    ctx.fill();
+  }
+}
+
+window.drawTrafficHeatmap =
+  drawTrafficHeatmap;
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+function updateTaskCount() {
+
+  const tasks =
+    window.APP_STATE?.tasks || [];
+
+  const activeTasks =
+    tasks.filter(task =>
+      task.status !== "COMPLETED" &&
+      task.status !== "FAILED"
+    ).length;
+
+  document
+    .querySelectorAll(".task-count")
+    .forEach(el => {
+      el.textContent = `· ${activeTasks}`;
+    });
+}
+
+window.updateTaskCount =
+  updateTaskCount;
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+setInterval(() => {
+
+  try {
+
+    if (
+      window.APP_STATE &&
+      Array.isArray(window.APP_STATE.robots)
+    ) {
+
+      calculateTrafficDensity();
+
+      updateTaskCount();
+
+      if (
+        typeof window.renderWarehouse === "function"
+      ) {
+        window.renderWarehouse();
+      }
+    }
+
+  } catch (error) {
+
+    console.warn(
+      "AM-CORD live visualization update:",
+      error
+    );
+  }
+
+}, 500);
+
+
+/* ==============================================================================
+   AM-CORD AI | DIGITAL TWIN COMMAND CENTER CONTROLLER
+   Connects WMS / YMS / TMS / OMS placeholders, 7 visualization layers,
+   contextual entity inspector, 6-tab intelligence panel, and 08:00-18:00 UI timeline.
+   ============================================================================== */
+
+const TIMELINE_MILESTONES = [
+  { minutes: 480, time: '08:00', label: 'Warehouse Opening', shift: 'SHIFT A' },
+  { minutes: 540, time: '09:00', label: 'Incoming Truck Arrivals', shift: 'SHIFT A' },
+  { minutes: 600, time: '10:00', label: 'Order Processing Begins', shift: 'SHIFT A' },
+  { minutes: 690, time: '11:30', label: 'Peak Picking Operations', shift: 'SHIFT A' },
+  { minutes: 780, time: '13:00', label: 'Congestion Monitoring', shift: 'SHIFT B' },
+  { minutes: 840, time: '14:00', label: 'Dispatch Operations', shift: 'SHIFT B' },
+  { minutes: 960, time: '16:00', label: 'Shipment Processing', shift: 'SHIFT B' },
+  { minutes: 1080, time: '18:00', label: 'End-of-Day Reconciliation', shift: 'SHIFT B' }
+];
+
+function initDigitalTwinData() {
+  if (APP_STATE.digitalTwin) return;
+
+  const mp = window.WAREHOUSE_MASTERPLAN || {};
+
+  // Deterministic WMS rack inventory placeholders combining core hall + wing expansion racks
+  const coreRacks = (WAREHOUSE_CONFIG.shelves || []).map((s, idx) => {
+    const occupancyPct = 22 + ((idx * 17 + 13) % 74);
+    const maxUnits = 120;
+    const qty = Math.round((occupancyPct / 100) * maxUnits);
+    return {
+      id: s.id,
+      name: s.name,
+      zone: s.zone,
+      x: s.x,
+      z: s.y,
+      itemType: s.itemType || 'Industrial SKU',
+      skus: [`SKU-${1100 + idx * 7}`, `SKU-${2200 + idx * 5}`],
+      qty,
+      maxUnits,
+      occupancyPct,
+      lowStock: occupancyPct <= 30
+    };
+  });
+  const racks = [...coreRacks, ...(mp.wingRacks || [])];
+
+  // Pull scalable masterplan entities (10 zones, 8 docks, 6 trucks, 8 pickers, 4 forklifts)
+  const trucks = mp.trucks || [];
+  const docks = mp.docks || [];
+  const pickers = mp.pickers || [];
+  const zones = mp.zones || [];
+  const forklifts = mp.forklifts || [];
+
+  APP_STATE.digitalTwin = { racks, trucks, docks, pickers, zones, forklifts };
+}
+
+function syncGlobalOverlayVisibility() {
+  const overlay = document.getElementById('global-live-fleet');
+  if (!overlay) return;
+  const hideOn = APP_STATE.activeTab === 'dashboard' || APP_STATE.activeTab === 'map-view';
+  overlay.style.display = hideOn ? 'none' : 'block';
+}
+
+function syncPlaybackButtons() {
+  const paused = Boolean(APP_STATE.isPaused || APP_STATE.isEStopped);
+  const playBtn = document.getElementById('global-play-btn');
+  const tlPlay = document.getElementById('tl-play-btn');
+  const tlPause = document.getElementById('tl-pause-btn');
+  const navPause = document.getElementById('global-pause-btn');
+  playBtn?.classList.toggle('active', !paused);
+  tlPlay?.classList.toggle('active', !paused);
+  tlPause?.classList.toggle('active', paused);
+  if (navPause) navPause.textContent = APP_STATE.isPaused ? '▶' : '⏸';
+}
+
+function updateHeatmapLegend() {
+  const legend = document.getElementById('dash-traffic-legend');
+  const title = document.getElementById('dash-legend-title');
+  const note = document.getElementById('dash-legend-note');
+  if (!legend) return;
+
+  if (APP_STATE.layers.congestion) {
+    legend.style.display = 'block';
+    if (title) title.textContent = 'CONGESTION HEATMAP';
+    if (note) note.textContent = 'Occupancy grid hotspots';
+  } else if (APP_STATE.layers.pickDensity) {
+    legend.style.display = 'block';
+    if (title) title.textContent = 'PICK DENSITY';
+    if (note) note.textContent = 'Active & dataset task pickups';
+  } else if (APP_STATE.layers.inventoryDensity) {
+    legend.style.display = 'block';
+    if (title) title.textContent = 'INVENTORY DENSITY';
+    if (note) note.textContent = 'Rack occupancy % (sim WMS)';
+  } else if (APP_STATE.layers.traffic) {
+    legend.style.display = 'block';
+    if (title) title.textContent = 'TRAFFIC DENSITY';
+    if (note) note.textContent = 'Live AMR proximity density';
+  } else {
+    legend.style.display = 'none';
+  }
+}
+
+function formatMinutesToClock(totalMins) {
+  const mins = Math.max(0, Math.min(1439, Math.round(totalMins)));
+  const h24 = Math.floor(mins / 60);
+  const m = mins % 60;
+  const suffix = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return {
+    clock24: `${String(h24).padStart(2, '0')}:${String(m).padStart(2, '0')}:00`,
+    clock12: `${String(h12).padStart(2, '0')}:${String(m).padStart(2, '0')} ${suffix}`
+  };
+}
+
+function updateTimelineUI(minutes) {
+  const clamped = Math.max(480, Math.min(1080, Number(minutes) || 480));
+  APP_STATE.timeline.currentMinutes = clamped;
+
+  const pct = ((clamped - 480) / (1080 - 480)) * 100;
+  const fill = document.getElementById('tl-progress-fill');
+  const scrubber = document.getElementById('timeline-scrubber');
+  const tlClock = document.getElementById('tl-current-time');
+  const navClock = document.getElementById('nav-sim-time');
+  const navShift = document.getElementById('nav-shift');
+  const tlPhase = document.getElementById('tl-active-phase');
+
+  const { clock24, clock12 } = formatMinutesToClock(clamped);
+  if (fill) fill.style.width = `${pct.toFixed(1)}%`;
+  if (scrubber && Number(scrubber.value) !== clamped) scrubber.value = String(clamped);
+  if (tlClock) tlClock.textContent = clock12;
+  if (navClock) navClock.textContent = clock24;
+
+  let activeMs = TIMELINE_MILESTONES[0];
+  for (const ms of TIMELINE_MILESTONES) {
+    if (clamped >= ms.minutes) activeMs = ms;
+  }
+  APP_STATE.timeline.activeMilestone = activeMs.time;
+  if (tlPhase) tlPhase.textContent = activeMs.label;
+  if (navShift) navShift.textContent = activeMs.shift;
+
+  document.querySelectorAll('.cc-tl-milestone').forEach(btn => {
+    const msMin = Number(btn.dataset.minutes);
+    btn.classList.toggle('reached', clamped >= msMin);
+    btn.classList.toggle('active', msMin === activeMs.minutes);
+  });
+}
+
+function initCommandCenterUI() {
+  // 1. Right panel tabs
+  const intelTabs = document.querySelectorAll('.cc-intel-tab');
+  intelTabs.forEach(tab => {
+    tab.addEventListener('click', () => {
+      const target = tab.dataset.intelTab;
+      APP_STATE.activeIntelTab = target;
+      intelTabs.forEach(t => t.classList.toggle('active', t === tab));
+      document.querySelectorAll('.cc-intel-pane').forEach(p => {
+        p.classList.toggle('active', p.dataset.intelPane === target);
+      });
+      if (target === 'overview') renderOverviewKPIs();
+      if (target === 'fleet') renderSidebarAmrCards();
+      if (target === 'orders') renderIntelOrders();
+      if (target === 'workforce') renderIntelWorkforce();
+      if (target === 'yard') renderIntelYard();
+      if (target === 'inventory') renderIntelInventory();
+    });
+  });
+
+  // 2. Panel collapse toggles
+  const shell = document.getElementById('cc-shell');
+  document.getElementById('btn-toggle-right-panel')?.addEventListener('click', (e) => {
+    shell?.classList.toggle('right-collapsed');
+    e.currentTarget.classList.toggle('active', shell?.classList.contains('right-collapsed'));
+    setTimeout(() => {
+      resizeActiveCanvases();
+      window.Warehouse3D?.resize?.();
+    }, 60);
+  });
+
+  document.getElementById('btn-toggle-bottom-dock')?.addEventListener('click', () => {
+    shell?.classList.toggle('bottom-collapsed');
+    setTimeout(() => {
+      resizeActiveCanvases();
+      window.Warehouse3D?.resize?.();
+    }, 60);
+  });
+
+  // 3. Camera preset buttons
+  document.querySelectorAll('[data-cam-preset]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const preset = btn.dataset.camPreset;
+      document.querySelectorAll('[data-cam-preset]').forEach(b => b.classList.toggle('active', b === btn));
+      if (APP_STATE.viewMode !== '3D') {
+        document.getElementById('dash-btn-3d')?.click();
+      }
+      window.Warehouse3D?.setCameraView?.(preset);
+    });
+  });
+
+  // 4. Independent heatmap / density layer toggles
+  const layerMap = [
+    { id: 'dash-toggle-pick-density', key: 'pickDensity' },
+    { id: 'dash-toggle-congestion', key: 'congestion' },
+    { id: 'dash-toggle-inventory-density', key: 'inventoryDensity' }
+  ];
+  layerMap.forEach(({ id, key }) => {
+    const btn = document.getElementById(id);
+    btn?.addEventListener('click', () => {
+      const next = !APP_STATE.layers[key];
+      APP_STATE.layers[key] = next;
+      btn.classList.toggle('active', next);
+      window.Warehouse3D?.setLayerVisible?.(key, next);
+      updateHeatmapLegend();
+    });
+  });
+
+  // 5. Navbar Play / Restart & Timeline Play / Pause / Restart controls
+  const doPlay = () => {
+    APP_STATE.isPaused = false;
+    syncPlaybackButtons();
+    updateConnectionStatus(Boolean(APP_STATE.isLiveConnected));
+  };
+  const doPause = () => {
+    APP_STATE.isPaused = true;
+    syncPlaybackButtons();
+    updateConnectionStatus(Boolean(APP_STATE.isLiveConnected));
+  };
+  const doRestart = () => {
+    APP_STATE.isPaused = false;
+    APP_STATE.isEStopped = false;
+    updateTimelineUI(480);
+    initializeFleetSimulation();
+    syncPlaybackButtons();
+    updateConnectionStatus(Boolean(APP_STATE.isLiveConnected));
+    addStructuredLog('FLEET', 'TASK_LIFECYCLE', 'Simulation restarted to 08:00 Warehouse Opening.', 'Active');
+  };
+
+  document.getElementById('global-play-btn')?.addEventListener('click', doPlay);
+  document.getElementById('tl-play-btn')?.addEventListener('click', doPlay);
+  document.getElementById('tl-pause-btn')?.addEventListener('click', doPause);
+  document.getElementById('global-restart-btn')?.addEventListener('click', doRestart);
+  document.getElementById('tl-restart-btn')?.addEventListener('click', doRestart);
+
+  // 6. Mission HUD minimize
+  document.getElementById('btn-minimize-dir')?.addEventListener('click', (e) => {
+    const card = document.getElementById('uber-mission-card');
+    if (!card) return;
+    card.classList.toggle('minimized');
+    e.currentTarget.textContent = card.classList.contains('minimized') ? '+' : '−';
+  });
+
+  // 7. Quick Spawn button opens Create Task modal
+  document.getElementById('dash-btn-spawn')?.addEventListener('click', () => {
+    const openModalBtn = document.getElementById('btn-create-task-modal');
+    if (openModalBtn) openModalBtn.click();
+    else triggerRandomTaskBurst();
+  });
+
+  // 8. Event stream quick filters
+  document.querySelectorAll('.cc-ev-chip').forEach(chip => {
+    chip.addEventListener('click', () => {
+      APP_STATE.eventFilter = chip.dataset.evFilter || 'ALL';
+      document.querySelectorAll('.cc-ev-chip').forEach(c => c.classList.toggle('active', c === chip));
+      renderRecentLogsDashboard();
+    });
+  });
+
+  // 9. Entity inspector close & focus
+  document.getElementById('ei-close-btn')?.addEventListener('click', () => {
+    const el = document.getElementById('cc-entity-inspector');
+    if (el) el.style.display = 'none';
+    APP_STATE.selectedEntity = null;
+  });
+
+  document.getElementById('ei-focus-btn')?.addEventListener('click', () => {
+    const ent = APP_STATE.selectedEntity;
+    if (!ent) return;
+    if (APP_STATE.viewMode !== '3D') document.getElementById('dash-btn-3d')?.click();
+    window.Warehouse3D?.focusOnEntity?.(ent.type, ent.id);
+  });
+
+  // 10. Operational day timeline milestones (08:00 - 18:00 UI state)
+  const msContainer = document.getElementById('tl-milestones');
+  if (msContainer) {
+    msContainer.innerHTML = TIMELINE_MILESTONES.map(ms => {
+      const leftPct = ((ms.minutes - 480) / (1080 - 480)) * 100;
+      return `
+        <button class="cc-tl-milestone" data-minutes="${ms.minutes}" style="left:${leftPct.toFixed(2)}%;" title="${ms.time} — ${ms.label} (${ms.shift})">
+          <span class="cc-tl-ms-dot"></span>
+          <span class="cc-tl-ms-time">${ms.time}</span>
+          <span class="cc-tl-ms-lbl">${ms.label.split(' ').slice(0, 2).join(' ')}</span>
+        </button>
+      `;
+    }).join('');
+    msContainer.querySelectorAll('.cc-tl-milestone').forEach(btn => {
+      btn.addEventListener('click', () => updateTimelineUI(Number(btn.dataset.minutes)));
+    });
+  }
+
+  document.getElementById('timeline-scrubber')?.addEventListener('input', (e) => {
+    updateTimelineUI(Number(e.target.value));
+  });
+
+  updateTimelineUI(APP_STATE.timeline.currentMinutes);
+  syncPlaybackButtons();
+}
+
+function renderOverviewKPIs() {
+  const tasks = APP_STATE.tasks || [];
+  const total = tasks.length;
+  const done = tasks.filter(t => t.status === 'COMPLETED').length;
+  const pending = Math.max(0, total - done);
+
+  const robots = APP_STATE.robots || [];
+  const activeAmrs = robots.filter(r => r.state && r.state !== 'IDLE' && r.state !== 'CHARGING').length;
+  const idleAmrs = Math.max(0, robots.length - activeAmrs);
+  const utilPct = robots.length > 0 ? Math.round((activeAmrs / robots.length) * 100) : 0;
+
+  const twin = APP_STATE.digitalTwin || {};
+  const trucks = twin.trucks || [];
+  const docks = twin.docks || [];
+  const availDocks = docks.filter(d => d.status === 'AVAILABLE').length;
+
+  const dStats = APP_STATE.datasetStats || {};
+  const avgSec = Math.round(dStats.avgTravelTime || 124);
+  const avgStr = `${Math.floor(avgSec / 60)}m ${String(avgSec % 60).padStart(2, '0')}s`;
+  const ordersPerHr = avgSec > 0 ? Math.round((3600 / avgSec) * Math.max(1, robots.length * 0.6)) : '--';
+
+  const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+  setTxt('kpi-orders-total', total);
+  setTxt('kpi-orders-done', done);
+  setTxt('kpi-orders-pending', pending);
+  setTxt('kpi-active-amrs', activeAmrs);
+  setTxt('kpi-idle-amrs', idleAmrs);
+  setTxt('kpi-fleet-util', `${utilPct}%`);
+  setTxt('kpi-corridors-locked', window.AM_CORD_TRAFFIC?.zones?.filter(z => z.nearby > 0).length || 0);
+  setTxt('kpi-active-trucks', trucks.length);
+  setTxt('kpi-available-docks', `${availDocks} / ${docks.length || 4}`);
+  setTxt('kpi-throughput', `${ordersPerHr}`);
+  setTxt('kpi-avg-proc-time', avgStr);
+
+  setTxt('nav-active-amrs', `${activeAmrs}/${robots.length}`);
+  setTxt('nav-active-trucks', `${trucks.length}`);
+}
+
+function renderIntelOrders() {
+  const list = document.getElementById('intel-orders-list');
+  const badge = document.getElementById('intel-orders-count');
+  if (!list) return;
+
+  const tasks = (APP_STATE.tasks || []).slice(0, 14);
+  const activeCount = (APP_STATE.tasks || []).filter(t => t.status !== 'COMPLETED' && t.status !== 'FAILED').length;
+  if (badge) badge.textContent = `${activeCount} ACTIVE`;
+
+  list.innerHTML = tasks.map(t => {
+    const pct = Math.min(100, Math.max(0, Math.round(t.progress_pct || (t.status === 'COMPLETED' ? 100 : t.status.includes('DROPOFF') ? 65 : 25))));
+    const prioClass = t.priority >= 80 ? 'red' : t.priority >= 60 ? 'amber' : '';
+    const statusClass = t.status === 'COMPLETED' ? 'green' : t.status.includes('WAIT') ? 'amber' : 'purple';
+    return `
+      <div class="cc-entity-card" onclick="focusDigitalTwinEntity('order','${escapeHTML(t.task_id)}')">
+        <div class="cc-ec-head">
+          <span class="cc-ec-title">${escapeHTML(t.task_id)}</span>
+          <span class="cc-ec-pill ${statusClass}">${escapeHTML(String(t.status || 'ANNOUNCED').replaceAll('_', ' '))}</span>
+        </div>
+        <div class="cc-ec-meta">
+          <span>Priority: <strong class="cc-ec-pill ${prioClass}" style="padding:0 4px;">P${t.priority ?? 50}</strong></span>
+          <span>AMR: <strong>${escapeHTML(t.assigned_robot_id || 'Unassigned')}</strong></span>
+        </div>
+        <div class="cc-bar-track"><div class="cc-bar-fill" style="width:${pct}%;background:var(--cc-purple);"></div></div>
+      </div>
+    `;
+  }).join('');
+}
+
+function renderIntelWorkforce() {
+  const list = document.getElementById('intel-workforce-list');
+  if (!list) return;
+  const pickers = APP_STATE.digitalTwin?.pickers || [];
+  list.innerHTML = pickers.map(p => `
+    <div class="cc-entity-card" onclick="focusDigitalTwinEntity('picker','${p.id}')">
+      <div class="cc-ec-head">
+        <span class="cc-ec-title">${escapeHTML(p.id)}</span>
+        <span class="cc-ec-pill amber">${escapeHTML(p.zone)}</span>
+      </div>
+      <div class="cc-ec-meta">
+        <span>Task: <strong>${escapeHTML(p.activeTask)}</strong></span>
+        <span>Picked: <strong>${p.itemsPicked}</strong></span>
+      </div>
+      <div class="cc-ec-meta">
+        <span>Productivity: <strong>${p.productivity} picks/hr</strong></span>
+        <span style="color:var(--cc-amber);">SIM</span>
+      </div>
+    </div>
+  `).join('');
+}
+
+function renderIntelYard() {
+  const list = document.getElementById('intel-yard-list');
+  if (!list) return;
+  const trucks = APP_STATE.digitalTwin?.trucks || [];
+  list.innerHTML = trucks.map(t => {
+    const pillClass = t.status === 'LOADING' ? 'green' : t.status === 'UNLOADING' ? 'amber' : '';
+    return `
+      <div class="cc-entity-card" onclick="focusDigitalTwinEntity('truck','${t.id}')">
+        <div class="cc-ec-head">
+          <span class="cc-ec-title">${escapeHTML(t.id)} · ${escapeHTML(t.dockId)}</span>
+          <span class="cc-ec-pill ${pillClass}">${escapeHTML(t.status)}</span>
+        </div>
+        <div class="cc-ec-meta">
+          <span>Shipment: <strong>${escapeHTML(t.shipmentId)}</strong></span>
+          <span>ETA/Arr: <strong>${escapeHTML(t.arrival)}</strong></span>
+        </div>
+        <div class="cc-ec-meta">
+          <span>Carrier: <strong>${escapeHTML(t.carrier)}</strong></span>
+          <span>${t.progress}%</span>
+        </div>
+        <div class="cc-bar-track"><div class="cc-bar-fill" style="width:${t.progress}%;background:var(--cc-amber);"></div></div>
+      </div>
+    `;
+  }).join('');
+}
+
+function renderIntelInventory() {
+  const summary = document.getElementById('intel-inv-summary');
+  const list = document.getElementById('intel-inventory-list');
+  if (!list) return;
+
+  const racks = APP_STATE.digitalTwin?.racks || [];
+  const avgOcc = racks.length > 0 ? Math.round(racks.reduce((a, r) => a + r.occupancyPct, 0) / racks.length) : 0;
+  const lowCount = racks.filter(r => r.lowStock).length;
+
+  if (summary) {
+    summary.innerHTML = `
+      <div class="mini-stat-card"><span class="stat-val mono text-cyan">${avgOcc}%</span><span class="stat-lbl">Avg Occupancy</span></div>
+      <div class="mini-stat-card"><span class="stat-val mono ${lowCount > 0 ? 'text-red' : 'text-green'}">${lowCount}</span><span class="stat-lbl">Low-Stock Racks</span></div>
+    `;
+  }
+
+  list.innerHTML = racks.slice(0, 14).map(r => {
+    const color = r.occupancyPct >= 85 ? 'var(--cc-red)' : r.occupancyPct >= 60 ? 'var(--cc-amber)' : r.occupancyPct <= 30 ? 'var(--cc-blue)' : 'var(--cc-green)';
+    return `
+      <div class="cc-entity-card" onclick="focusDigitalTwinEntity('rack','${escapeHTML(r.id)}')">
+        <div class="cc-ec-head">
+          <span class="cc-ec-title">${escapeHTML(r.name)}</span>
+          <span class="cc-ec-pill ${r.lowStock ? 'red' : r.occupancyPct >= 85 ? 'amber' : 'green'}">${r.occupancyPct}%</span>
+        </div>
+        <div class="cc-ec-meta">
+          <span>Zone: <strong>${escapeHTML(r.zone)}</strong></span>
+          <span>Qty: <strong>${r.qty}/${r.maxUnits}</strong></span>
+        </div>
+        <div class="cc-bar-track"><div class="cc-bar-fill" style="width:${r.occupancyPct}%;background:${color};"></div></div>
+      </div>
+    `;
+  }).join('');
+}
+
+window.focusDigitalTwinEntity = function (type, id) {
+  if (type === 'amr') APP_STATE.selectedRobotId = id;
+  if (APP_STATE.viewMode === '3D' && window.Warehouse3D?.focusOnEntity) {
+    window.Warehouse3D.focusOnEntity(type, id);
+  }
+  window.onDigitalTwinEntitySelected({ type, id });
+};
+
+window.onDigitalTwinEntitySelected = function (meta) {
+  if (!meta || !meta.type) return;
+  APP_STATE.selectedEntity = { type: String(meta.type).toLowerCase(), id: meta.id || meta.name };
+  renderEntityInspector(APP_STATE.selectedEntity, meta);
+};
+
+function renderEntityInspector(entity, rawMeta = {}) {
+  const drawer = document.getElementById('cc-entity-inspector');
+  const badge = document.getElementById('ei-type-badge');
+  const title = document.getElementById('ei-title');
+  const subtitle = document.getElementById('ei-subtitle');
+  const sourceTag = document.getElementById('ei-source-tag');
+  const body = document.getElementById('ei-body');
+  if (!drawer || !body) return;
+
+  const type = String(entity.type || '').toLowerCase();
+  const id = entity.id;
+  const twin = APP_STATE.digitalTwin || {};
+  const row = (lbl, val) => `<div class="cc-ei-row"><span class="cc-ei-lbl">${escapeHTML(lbl)}</span><span class="cc-ei-val">${escapeHTML(val)}</span></div>`;
+
+  let rows = '';
+  let isSim = true;
+
+  if (type === 'amr') {
+    const bot = (APP_STATE.robots || []).find(r => r.id === id);
+    if (!bot) return;
+    isSim = !APP_STATE.isLiveConnected;
+    const task = (APP_STATE.tasks || []).find(t => t.task_id === bot.taskId);
+    const dest = task ? ((bot.state || '').includes('DROPOFF') ? task.dropoff?.station_id : task.pickup?.rack_id) : 'Patrol / Standby';
+    badge.textContent = 'AMR';
+    title.textContent = bot.name.toUpperCase();
+    subtitle.textContent = 'Autonomous Mobile Robot';
+    rows =
+      row('Robot ID', bot.id) +
+      row('Status', bot.state || 'IDLE') +
+      row('Battery', `${Math.round(bot.battery || 0)}%`) +
+      row('Speed', `${(bot.speed || 0).toFixed(2)} m/s`) +
+      row('Assigned Task', bot.taskId || 'None') +
+      row('Position', `${(bot.x || 0).toFixed(2)}, ${(bot.y || 0).toFixed(2)} m`) +
+      row('Destination', dest || '--') +
+      row('Route Waypoints', Array.isArray(bot.path) ? `${bot.path.length} pts` : '0 pts');
+  } else if (type === 'truck') {
+    const t = (twin.trucks || []).find(x => x.id === id);
+    if (!t) return;
+    badge.textContent = 'TRUCK';
+    title.textContent = t.id;
+    subtitle.textContent = `${t.type} · ${t.carrier}`;
+    rows =
+      row('Truck ID', t.id) +
+      row('Arrival Time', t.arrival) +
+      row('Dock Assignment', t.dockId) +
+      row('Shipment ID', t.shipmentId) +
+      row('Loading Progress', `${t.progress}%`) +
+      row('Status', t.status) +
+      `<div class="cc-ei-bar"><div class="cc-ei-bar-fill" style="width:${t.progress}%;background:var(--cc-amber);"></div></div>`;
+  } else if (type === 'picker') {
+    const p = (twin.pickers || []).find(x => x.id === id);
+    if (!p) return;
+    badge.textContent = 'PICKER';
+    title.textContent = p.id;
+    subtitle.textContent = 'Warehouse Associate (WMS Sim)';
+    rows =
+      row('Picker ID', p.id) +
+      row('Assigned Zone', p.zone) +
+      row('Active Pick Task', p.activeTask) +
+      row('Items Picked', `${p.itemsPicked} units`) +
+      row('Productivity', `${p.productivity} picks/hr`);
+  } else if (type === 'order') {
+    const o = (APP_STATE.tasks || []).find(x => x.task_id === id);
+    if (!o) return;
+    isSim = false;
+    const pct = Math.min(100, Math.round(o.progress_pct || (o.status === 'COMPLETED' ? 100 : 35)));
+    badge.textContent = 'ORDER';
+    title.textContent = o.task_id;
+    subtitle.textContent = 'OMS / CBBA Task Order';
+    rows =
+      row('Order ID', o.task_id) +
+      row('Priority', `P${o.priority ?? 50}`) +
+      row('SKU Count', `${o.sku_count || 1} SKU`) +
+      row('Status', o.status) +
+      row('Fulfillment', `${pct}%`) +
+      row('Assigned AMR', o.assigned_robot_id || 'Unassigned') +
+      row('Destination', o.dropoff?.station_id || '--') +
+      `<div class="cc-ei-bar"><div class="cc-ei-bar-fill" style="width:${pct}%;background:var(--cc-purple);"></div></div>`;
+  } else if (type === 'rack') {
+    const r = (twin.racks || []).find(x => x.id === id);
+    badge.textContent = 'RACK';
+    title.textContent = r?.name || rawMeta.name || id;
+    subtitle.textContent = 'Storage Rack (WMS Sim)';
+    rows =
+      row('Rack ID', r?.id || id) +
+      row('Storage Zone', r?.zone || rawMeta.zone || 'WAREHOUSE') +
+      row('Inventory Qty', r ? `${r.qty} / ${r.maxUnits}` : '--') +
+      row('Occupancy', r ? `${r.occupancyPct}%` : '--') +
+      row('Stored SKUs', r ? r.skus.join(', ') : (rawMeta.itemType || '--')) +
+      (r ? `<div class="cc-ei-bar"><div class="cc-ei-bar-fill" style="width:${r.occupancyPct}%;background:${r.lowStock ? 'var(--cc-red)' : 'var(--cc-green)'};"></div></div>` : '');
+  } else if (type === 'forklift') {
+    const f = (twin.forklifts || []).find(x => x.id === id);
+    badge.textContent = 'FORKLIFT';
+    title.textContent = f?.name || rawMeta.name || id;
+    subtitle.textContent = 'Industrial Counterbalance Forklift';
+    rows =
+      row('Forklift ID', f?.id || id) +
+      row('Assigned Zone', f?.zone || rawMeta.zone || '--') +
+      row('Active Load', f?.load || rawMeta.load || 'Pallet') +
+      row('Cruise Speed', f ? `${f.speed.toFixed(1)} m/s` : '--') +
+      row('Travel Axis', f ? `${f.axis.toUpperCase()}-aisle` : '--');
+  } else if (type === 'dock') {
+    const d = (twin.docks || []).find(x => x.id === id);
+    badge.textContent = 'DOCK';
+    title.textContent = d?.name || rawMeta.name || id;
+    subtitle.textContent = 'Loading Dock Door';
+    rows =
+      row('Dock ID', d?.id || id) +
+      row('Door', d?.door || '--') +
+      row('Status', d?.status || 'AVAILABLE') +
+      row('Assigned Truck', d?.truckId || 'None');
+  } else {
+    const z = (twin.zones || []).find(x => x.id === id);
+    badge.textContent = 'ZONE';
+    title.textContent = z?.name || rawMeta.name || id;
+    subtitle.textContent = 'Warehouse Operational Zone';
+    rows =
+      row('Zone ID', z?.id || id) +
+      row('Role', z?.role || 'Operational Area') +
+      row('Utilization', z?.capacity || '--') +
+      row('Assigned Units', z ? String(z.activeUnits) : '--');
+  }
+
+  sourceTag.textContent = isSim ? 'SIM' : 'LIVE';
+  sourceTag.classList.toggle('sim', isSim);
+  body.innerHTML = rows;
+  drawer.style.display = 'flex';
+}

@@ -93,7 +93,7 @@ export QT_QPA_PLATFORM=xcb
 export GZ_SIM_SYSTEM_PLUGIN_PATH="/opt/ros/jazzy/lib${GZ_SIM_SYSTEM_PLUGIN_PATH:+:$GZ_SIM_SYSTEM_PLUGIN_PATH}"
 export GZ_SIM_RESOURCE_PATH="$SIH_ROOT/src/sih_amr_fleet/models:$WAREHOUSE_DIR/models:$WAREHOUSE_DIR:/opt/ros/jazzy/share"
 
-SERVER_PID="" CLOCK_PID="" GUI_PID="" FLEET_PID="" DATA_PID="" STARTED_PID="" CARRIER_PID="" ZENOHD_PID=""
+SERVER_PID="" CLOCK_PID="" GUI_PID="" FLEET_PID="" DATA_PID="" STARTED_PID="" CARRIER_PID="" ZENOHD_PID="" DASHBOARD_PID=""
 declare -a ROBOT_PIDS=() CHARGING_PIDS=()
 
 # Start Zenoh router daemon if running rmw_zenoh_cpp and no router is active
@@ -118,22 +118,26 @@ cleanup() {
   trap - EXIT INT TERM
   write_run_event launcher_exiting "status=$status"
   echo 'Stopping this fleet run...'
-  for pid in "$GUI_PID" "$FLEET_PID" "$DATA_PID" "$CARRIER_PID" "${CHARGING_PIDS[@]}" "${ROBOT_PIDS[@]}" "$CLOCK_PID" "$SERVER_PID" "$ZENOHD_PID"; do
+  for pid in "$DASHBOARD_PID" "$GUI_PID" "$FLEET_PID" "$DATA_PID" "$CARRIER_PID" "${CHARGING_PIDS[@]}" "${ROBOT_PIDS[@]}" "$CLOCK_PID" "$SERVER_PID" "$ZENOHD_PID"; do
     [[ -n "$pid" ]] && kill -TERM "$pid" 2>/dev/null || true
     [[ -n "$pid" ]] && kill -TERM -- "-$pid" 2>/dev/null || true
   done
   for _ in $(seq 1 10); do
     local alive=false
-    for pid in "$GUI_PID" "$FLEET_PID" "$DATA_PID" "$CARRIER_PID" "${CHARGING_PIDS[@]}" "${ROBOT_PIDS[@]}" "$CLOCK_PID" "$SERVER_PID" "$ZENOHD_PID"; do
+    for pid in "$DASHBOARD_PID" "$GUI_PID" "$FLEET_PID" "$DATA_PID" "$CARRIER_PID" "${CHARGING_PIDS[@]}" "${ROBOT_PIDS[@]}" "$CLOCK_PID" "$SERVER_PID" "$ZENOHD_PID"; do
       [[ -n "$pid" ]] && kill -0 -- "-$pid" 2>/dev/null && alive=true
     done
     [[ "$alive" == false ]] && break
     sleep 0.5
   done
-  for pid in "$GUI_PID" "$FLEET_PID" "$DATA_PID" "$CARRIER_PID" "${CHARGING_PIDS[@]}" "${ROBOT_PIDS[@]}" "$CLOCK_PID" "$SERVER_PID" "$ZENOHD_PID"; do
+  for pid in "$DASHBOARD_PID" "$GUI_PID" "$FLEET_PID" "$DATA_PID" "$CARRIER_PID" "${CHARGING_PIDS[@]}" "${ROBOT_PIDS[@]}" "$CLOCK_PID" "$SERVER_PID" "$ZENOHD_PID"; do
     [[ -n "$pid" ]] && kill -KILL "$pid" 2>/dev/null || true
     [[ -n "$pid" ]] && kill -KILL -- "-$pid" 2>/dev/null || true
   done
+  if [[ -n "$DASHBOARD_PID" ]]; then
+    wait "$DASHBOARD_PID" 2>/dev/null || true
+    echo "Dashboard stopped — http://localhost:8766"
+  fi
   exit "$status"
 }
 
@@ -272,10 +276,41 @@ if [[ "$START_FLEET" == true ]]; then
   kill -0 "$FLEET_PID" 2>/dev/null || fail 'Fleet launch exited during startup'
 fi
 
+if [[ -n "${SIH_DASHBOARD_FRONTEND_DIR:-}" ]]; then
+  DASHBOARD_LOG="$LOG_DIR/dashboard.log"
+  start_group "$DASHBOARD_LOG" env PYTHONUNBUFFERED=1 python3 "$SCRIPT_DIR/dashboard_bridge_server.py"
+  DASHBOARD_PID="$STARTED_PID"
+  for _ in $(seq 1 50); do
+    if grep -Fxq '[DashboardBridge] HTTP and WebSocket ready.' "$DASHBOARD_LOG" 2>/dev/null; then
+      echo "Dashboard live — http://localhost:8766 ($SIH_DASHBOARD_FRONTEND_DIR)"
+      break
+    fi
+    if ! kill -0 "$DASHBOARD_PID" 2>/dev/null; then
+      echo "Dashboard failed to start — see $DASHBOARD_LOG"
+      DASHBOARD_PID=""
+      break
+    fi
+    sleep 0.1
+  done
+  if [[ -n "$DASHBOARD_PID" ]] && ! grep -Fxq '[DashboardBridge] HTTP and WebSocket ready.' "$DASHBOARD_LOG" 2>/dev/null; then
+    echo "Dashboard is still starting — see $DASHBOARD_LOG"
+  fi
+fi
+
 if [[ "$START_GUI" == true ]]; then
   gz sim -g --render-engine "$GUI_RENDER_ENGINE" --gui-config "$GUI_CONFIG" &
   GUI_PID=$!
 fi
 
 echo "All $FLEET_COUNT AMRs passed bring-up. Telemetry logging active to $FLEET_DATA_FILE."
-[[ -n "$GUI_PID" ]] && wait "$GUI_PID" || wait "$SERVER_PID"
+if [[ -n "$DASHBOARD_PID" && -n "$GUI_PID" ]]; then
+  if ! kill -0 "$GUI_PID" 2>/dev/null; then
+    wait "$GUI_PID"
+  elif ! kill -0 "$SERVER_PID" 2>/dev/null; then
+    wait "$SERVER_PID"
+  else
+    wait -n "$GUI_PID" "$SERVER_PID"
+  fi
+else
+  [[ -n "$GUI_PID" ]] && wait "$GUI_PID" || wait "$SERVER_PID"
+fi

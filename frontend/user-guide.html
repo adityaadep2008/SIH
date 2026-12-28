@@ -1,0 +1,595 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AM-CORD AI | User Guide &amp; Operational Intelligence Center</title>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('amcord-theme');
+        var theme = (saved === 'light' || saved === 'dark')
+          ? saved
+          : (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+        document.documentElement.setAttribute('data-theme', theme);
+        document.documentElement.style.colorScheme = theme;
+      } catch (e) {
+        document.documentElement.setAttribute('data-theme', 'dark');
+      }
+    })();
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+  <link rel="stylesheet" href="style.css?v=cc_v2" />
+  <link rel="stylesheet" href="user-guide.css?v=2" />
+</head>
+<body class="cc-theme ug-body">
+
+  <!-- TOP NAVBAR (Consistent AM-CORD AI Branding + Theme Sync + Back to Dashboard) -->
+  <header class="app-navbar cc-navbar ug-navbar">
+    <div class="nav-left">
+      <a href="index.html" class="brand-badge" style="text-decoration: none;">
+        <div class="brand-icon">
+          <img src="https://i.ibb.co/whvFNJJB/ae.jpg" alt="AM-CORD AI" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';">
+          <span class="brand-icon-fallback" style="display:none;"><i class="fa-solid fa-cubes"></i></span>
+        </div>
+        <div class="brand-text">
+          <span class="brand-name">AM-CORD AI</span>
+          <span class="brand-sub">User Guide &amp; Operational Intelligence Center</span>
+        </div>
+      </a>
+    </div>
+
+    <div class="nav-right" style="gap: 12px;">
+      <div class="ug-search-wrap">
+        <i class="fa-solid fa-magnifying-glass"></i>
+        <input type="search" id="ug-search-input" class="ug-search-input" placeholder="Search guide, KPIs, CBBA, WHCA*..." aria-label="Search User Guide" />
+        <button type="button" id="ug-search-clear" class="ug-search-clear" aria-label="Clear search"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+
+      <button class="btn-theme-toggle" id="ug-theme-toggle" data-theme-toggle aria-label="Switch theme" title="Switch theme">
+        <i class="fa-solid fa-sun theme-toggle-icon"></i>
+        <span class="theme-toggle-label">Light</span>
+      </button>
+
+      <a href="index.html" class="ug-back-btn">
+        <i class="fa-solid fa-arrow-left"></i>
+        <span>Back to Dashboard</span>
+      </a>
+    </div>
+  </header>
+
+  <!-- READING PROGRESS BAR -->
+  <div class="ug-progress-track" aria-hidden="true">
+    <div class="ug-progress-fill" id="ug-progress-fill"></div>
+  </div>
+
+  <!-- MAIN SHELL -->
+  <div class="ug-shell">
+
+    <!-- SIDEBAR NAVIGATION -->
+    <aside class="ug-sidebar" aria-label="User Guide Sections">
+      <div class="ug-sidebar-title">Operational Guide</div>
+      <ul class="ug-nav-list" id="ug-sidebar-nav">
+        <li><a class="ug-nav-link active" href="#sec-landing"><i class="fa-solid fa-compass"></i>Overview &amp; Quick Access</a></li>
+        <li><a class="ug-nav-link" href="#sec-getting-started"><i class="fa-solid fa-rocket"></i>1. Getting Started</a></li>
+        <li><a class="ug-nav-link" href="#sec-dashboard"><i class="fa-solid fa-gauge-high"></i>2. Understanding Dashboard</a></li>
+        <li><a class="ug-nav-link" href="#sec-digital-twin"><i class="fa-solid fa-warehouse"></i>3. Warehouse Digital Twin</a></li>
+        <li><a class="ug-nav-link" href="#sec-amr-fleet"><i class="fa-solid fa-robot"></i>4. AMR Fleet Management</a></li>
+        <li><a class="ug-nav-link" href="#sec-task-allocation"><i class="fa-solid fa-list-check"></i>5. Task Allocation (CBBA)</a></li>
+        <li><a class="ug-nav-link" href="#sec-path-planning"><i class="fa-solid fa-route"></i>6. Path Planning &amp; Safety</a></li>
+        <li><a class="ug-nav-link" href="#sec-analytics"><i class="fa-solid fa-chart-line"></i>7. Operational Analytics</a></li>
+        <li><a class="ug-nav-link" href="#sec-efficiency"><i class="fa-solid fa-bolt"></i>8. Efficiency Playbook</a></li>
+        <li><a class="ug-nav-link" href="#sec-troubleshooting"><i class="fa-solid fa-life-ring"></i>9. Troubleshooting &amp; FAQ</a></li>
+      </ul>
+
+      <div class="ug-sidebar-progress">
+        <div class="ug-sidebar-progress-label">
+          <span>Onboarding Progress</span>
+          <strong id="ug-onboard-pct">0%</strong>
+        </div>
+        <div class="ug-mini-bar">
+          <div class="ug-mini-bar-fill" id="ug-onboard-bar"></div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- MAIN CONTENT -->
+    <main class="ug-content" id="ug-main-content">
+
+      <!-- 0. HERO & QUICK ACCESS -->
+      <section class="ug-section ug-hero" id="sec-landing" data-search-terms="hero overview quick access master warehouse operations">
+        <div>
+          <span class="ug-sec-eyebrow"><i class="fa-solid fa-book-open"></i> AM-CORD AI Learning Center</span>
+          <h1>Master Your Warehouse Operations with AM-CORD AI</h1>
+          <p>
+            Everything you need to understand, operate, and optimize your autonomous warehouse.
+            Learn how decentralized AMR coordination, 3D digital twin monitoring, CBBA task auctions,
+            and WHCA* space-time routing turn daily warehouse workflows into predictable, collision-free throughput.
+          </p>
+          <div class="ug-hero-actions">
+            <a href="#sec-dashboard" class="ug-btn-primary"><i class="fa-solid fa-compass"></i> Explore the Platform</a>
+            <a href="#sec-getting-started" class="ug-btn-secondary" id="ug-start-walkthrough-btn"><i class="fa-solid fa-play"></i> Start Interactive Walkthrough</a>
+          </div>
+        </div>
+
+        <div class="ug-hero-visual">
+          <svg viewBox="0 0 420 230" class="ug-zone-svg" role="img" aria-label="AM-CORD AI Warehouse Architecture Preview">
+            <rect x="4" y="4" width="412" height="222" rx="10" fill="rgba(15, 23, 42, 0.55)" stroke="rgba(56, 189, 248, 0.35)" />
+            <rect x="18" y="18" width="90" height="145" rx="6" fill="rgba(34, 211, 238, 0.14)" stroke="#22d3ee" />
+            <text x="63" y="95" text-anchor="middle" fill="#67e8f9" font-size="10" font-weight="700">HD STORAGE</text>
+            <rect x="120" y="18" width="180" height="32" rx="6" fill="rgba(56, 189, 248, 0.15)" stroke="#38bdf8" />
+            <text x="210" y="38" text-anchor="middle" fill="#93c5fd" font-size="10" font-weight="700">INBOUND RECEIVING</text>
+            <rect x="120" y="58" width="180" height="105" rx="6" fill="rgba(59, 130, 246, 0.12)" stroke="#3b82f6" />
+            <text x="210" y="106" text-anchor="middle" fill="#e2e8f0" font-size="11" font-weight="700">AMR PICKING HALL</text>
+            <text x="210" y="122" text-anchor="middle" fill="#94a3b8" font-size="9">45m × 60m ROS 2 Frame</text>
+            <rect x="312" y="18" width="90" height="70" rx="6" fill="rgba(96, 165, 250, 0.14)" stroke="#60a5fa" />
+            <text x="357" y="56" text-anchor="middle" fill="#93c5fd" font-size="10" font-weight="700">BULK</text>
+            <rect x="312" y="95" width="90" height="68" rx="6" fill="rgba(16, 185, 129, 0.14)" stroke="#10b981" />
+            <text x="357" y="132" text-anchor="middle" fill="#6ee7b7" font-size="10" font-weight="700">SORT / PACK</text>
+            <rect x="18" y="172" width="384" height="40" rx="6" fill="rgba(245, 158, 11, 0.15)" stroke="#f59e0b" />
+            <text x="210" y="196" text-anchor="middle" fill="#fcd34d" font-size="10" font-weight="700">OUTBOUND STAGING &amp; 8 LOADING DOCKS → EXTERNAL YARD</text>
+            <circle cx="155" cy="88" r="6" fill="#06b6d4" /><circle cx="245" cy="135" r="6" fill="#10b981" />
+            <circle cx="275" cy="82" r="6" fill="#f59e0b" /><circle cx="170" cy="142" r="6" fill="#a855f7" />
+          </svg>
+          <div class="ug-hero-visual-caption">
+            <span>108m × 96m Building + 172m × 152m Yard</span>
+            <span class="ug-badge live">4 Core AMRs · 10 Zones</span>
+          </div>
+        </div>
+
+        <div style="grid-column: 1 / -1;">
+          <div class="ug-sec-eyebrow" style="margin-bottom: 6px;"><i class="fa-solid fa-grid-2"></i> Quick Access Modules</div>
+          <div class="ug-quick-grid">
+            <a class="ug-quick-card" href="#sec-getting-started"><span class="ug-quick-num">01</span><strong>Getting Started</strong><span>6-step operator onboarding journey</span></a>
+            <a class="ug-quick-card" href="#sec-dashboard"><span class="ug-quick-num">02</span><strong>Understanding Dashboard</strong><span>Every panel, metric &amp; control explained</span></a>
+            <a class="ug-quick-card" href="#sec-amr-fleet"><span class="ug-quick-num">03</span><strong>Managing Your Fleet</strong><span>Robot states, battery &amp; utilization</span></a>
+            <a class="ug-quick-card" href="#sec-digital-twin"><span class="ug-quick-num">04</span><strong>Warehouse Digital Twin</strong><span>Clickable 10-zone facility &amp; 3D controls</span></a>
+            <a class="ug-quick-card" href="#sec-task-allocation"><span class="ug-quick-num">05</span><strong>Task Allocation &amp; CBBA</strong><span>Auction bidding &amp; task lifecycle</span></a>
+            <a class="ug-quick-card" href="#sec-path-planning"><span class="ug-quick-num">06</span><strong>Path Planning &amp; WHCA*</strong><span>Interactive obstacle &amp; reroute demo</span></a>
+            <a class="ug-quick-card" href="#sec-path-planning"><span class="ug-quick-num">07</span><strong>Collision Avoidance</strong><span>ORCA, Lamport Mutex &amp; Safety Supervisor</span></a>
+            <a class="ug-quick-card" href="#sec-analytics"><span class="ug-quick-num">08</span><strong>Warehouse Analytics</strong><span>KPI charts &amp; capacity calculator</span></a>
+            <a class="ug-quick-card" href="#sec-efficiency"><span class="ug-quick-num">09</span><strong>Operational Optimization</strong><span>5 real-world bottleneck playbooks</span></a>
+            <a class="ug-quick-card" href="#sec-troubleshooting"><span class="ug-quick-num">10</span><strong>Troubleshooting &amp; FAQs</strong><span>Diagnostics &amp; searchable answers</span></a>
+          </div>
+        </div>
+      </section>
+
+      <!-- 1. GETTING STARTED -->
+      <section class="ug-section" id="sec-getting-started" data-search-terms="getting started onboarding walkthrough steps status indicators">
+        <div class="ug-sec-header">
+          <div>
+            <span class="ug-sec-eyebrow">Section 1 · Onboarding</span>
+            <h2>Getting Started with AM-CORD AI</h2>
+            <p class="ug-sec-sub">Click each onboarding step below as you complete it in the live dashboard to track your readiness.</p>
+          </div>
+          <span class="ug-badge live"><i class="fa-solid fa-check-double"></i> Interactive Checklist</span>
+        </div>
+
+        <div class="ug-steps-grid" id="ug-onboarding-steps">
+          <div class="ug-step-card" data-step="1">
+            <div class="ug-step-top"><span class="ug-step-pill">STEP 01</span><span class="ug-step-check"><i class="fa-solid fa-check"></i></span></div>
+            <h3>Open the Dashboard</h3>
+            <p>Use <strong>Back to Dashboard</strong> to view the Command Center. Check the top telemetry strip for simulation status, shift, active AMRs (e.g., <code>4/4</code>), and docked trucks.</p>
+          </div>
+          <div class="ug-step-card" data-step="2">
+            <div class="ug-step-top"><span class="ug-step-pill">STEP 02</span><span class="ug-step-check"><i class="fa-solid fa-check"></i></span></div>
+            <h3>Explore the 3D Warehouse</h3>
+            <p>Drag to orbit, scroll to zoom, and switch layers in the 3D Digital Twin (Babylon.js) or open the <strong>Live Map</strong> tab for top-down inspection.</p>
+          </div>
+          <div class="ug-step-card" data-step="3">
+            <div class="ug-step-top"><span class="ug-step-pill">STEP 03</span><span class="ug-step-check"><i class="fa-solid fa-check"></i></span></div>
+            <h3>Understand Fleet Status</h3>
+            <p>Inspect robot color badges: Cyan (<code>robot_1</code>), Green (<code>robot_2</code>), Amber (<code>robot_3</code>), Purple (<code>robot_4</code>), plus Active, Idle, and Charging states.</p>
+          </div>
+          <div class="ug-step-card" data-step="4">
+            <div class="ug-step-top"><span class="ug-step-pill">STEP 04</span><span class="ug-step-check"><i class="fa-solid fa-check"></i></span></div>
+            <h3>Inspect Robot Health</h3>
+            <p>Click any AMR in the 3D view or fleet list to inspect battery %, current coordinates, velocity, and safety supervisor status.</p>
+          </div>
+          <div class="ug-step-card" data-step="5">
+            <div class="ug-step-top"><span class="ug-step-pill">STEP 05</span><span class="ug-step-check"><i class="fa-solid fa-check"></i></span></div>
+            <h3>Monitor Active Tasks</h3>
+            <p>Open the <strong>Tasks</strong> tab to track <code>CBBA_AUCTION</code>, assigned pickup/dropoff racks, dwell timers, or boost task priority when urgent.</p>
+          </div>
+          <div class="ug-step-card" data-step="6">
+            <div class="ug-step-top"><span class="ug-step-pill">STEP 06</span><span class="ug-step-check"><i class="fa-solid fa-check"></i></span></div>
+            <h3>Analyze Performance</h3>
+            <p>Check <strong>Statistics</strong>, <strong>Live Events &amp; Logs</strong>, and <strong>Reports</strong> to spot congestion, idle time, and throughput trends.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. UNDERSTANDING THE DASHBOARD -->
+      <section class="ug-section" id="sec-dashboard" data-search-terms="dashboard components fleet overview active idle charging health tasks live event stream simulation controls">
+        <div class="ug-sec-header">
+          <div>
+            <span class="ug-sec-eyebrow">Section 2 · Interface Mastery</span>
+            <h2>Understanding the Dashboard</h2>
+            <p class="ug-sec-sub">Select any real dashboard component below to learn what it shows, why it matters, and what action you can take.</p>
+          </div>
+          <span class="ug-badge">Actual Dashboard Controls</span>
+        </div>
+
+        <div class="ug-comp-tabs" id="ug-comp-tabs">
+          <button class="ug-tab-btn active" data-comp="fleet">Fleet Overview &amp; States</button>
+          <button class="ug-tab-btn" data-comp="tasks">Task Monitoring</button>
+          <button class="ug-tab-btn" data-comp="visual">3D / 2D Visualization</button>
+          <button class="ug-tab-btn" data-comp="events">Live Event Stream</button>
+          <button class="ug-tab-btn" data-comp="analytics">Statistics &amp; Reports</button>
+          <button class="ug-tab-btn" data-comp="controls">Simulation &amp; E-Stop</button>
+        </div>
+
+        <div class="ug-comp-detail" id="ug-comp-detail"></div>
+      </section>
+
+      <!-- 3. WAREHOUSE DIGITAL TWIN GUIDE -->
+      <section class="ug-section" id="sec-digital-twin" data-search-terms="digital twin 3d warehouse zones inbound bulk high density picking sorting packing outbound docks charging yard">
+        <div class="ug-sec-header">
+          <div>
+            <span class="ug-sec-eyebrow">Section 3 · Spatial Operations</span>
+            <h2>Warehouse Digital Twin Guide</h2>
+            <p class="ug-sec-sub">Click any of the 10 zones from <code>WAREHOUSE_MASTERPLAN</code> to inspect its purpose, equipment, and optimization role.</p>
+          </div>
+          <span class="ug-badge live">Interactive 10-Zone Map</span>
+        </div>
+
+        <div class="ug-zone-layout">
+          <div class="ug-zone-map-box">
+            <svg viewBox="0 0 540 360" class="ug-zone-svg" id="ug-zone-svg" role="img" aria-label="Interactive 10-Zone Warehouse Map">
+              <rect x="2" y="2" width="536" height="356" rx="10" fill="rgba(15, 23, 42, 0.35)" stroke="rgba(148,163,184,0.35)" />
+              <!-- Yard Z10 -->
+              <rect class="ug-zone-rect" data-zone="ZONE_YARD" x="14" y="272" width="512" height="76" rx="6" fill="rgba(100,116,139,0.22)" stroke="#64748b" />
+              <text x="270" y="314" text-anchor="middle" fill="#cbd5e1" font-size="11" font-weight="700">Z10 · EXTERNAL TRUCK YARD (Gates, Road &amp; Stalls)</text>
+              <!-- Docks Z8 -->
+              <rect class="ug-zone-rect" data-zone="ZONE_DOCKS" x="14" y="242" width="512" height="24" rx="4" fill="rgba(245,158,11,0.24)" stroke="#f59e0b" />
+              <text x="270" y="258" text-anchor="middle" fill="#fcd34d" font-size="10" font-weight="700">Z8 · LOADING DOCKS (Dock 01 – Dock 08)</text>
+              <!-- Outbound Z7 -->
+              <rect class="ug-zone-rect" data-zone="ZONE_OUTBOUND" x="14" y="206" width="512" height="30" rx="4" fill="rgba(245,158,11,0.14)" stroke="#d97706" />
+              <text x="270" y="225" text-anchor="middle" fill="#fde68a" font-size="10" font-weight="700">Z7 · OUTBOUND STAGING</text>
+              <!-- High Density West Z3 -->
+              <rect class="ug-zone-rect" data-zone="ZONE_HDPALLET" x="14" y="14" width="112" height="186" rx="6" fill="rgba(34,211,238,0.15)" stroke="#22d3ee" />
+              <text x="70" y="108" text-anchor="middle" fill="#67e8f9" font-size="10" font-weight="700">Z3 · HIGH-DENSITY</text>
+              <text x="70" y="122" text-anchor="middle" fill="#67e8f9" font-size="9">STORAGE (West)</text>
+              <!-- Inbound Z1 -->
+              <rect class="ug-zone-rect" data-zone="ZONE_INBOUND" x="134" y="14" width="272" height="38" rx="6" fill="rgba(56,189,248,0.18)" stroke="#38bdf8" />
+              <text x="270" y="37" text-anchor="middle" fill="#93c5fd" font-size="10" font-weight="700">Z1 · INBOUND RECEIVING</text>
+              <!-- Charging Z9 -->
+              <rect class="ug-zone-rect" data-zone="ZONE_CHARGING" x="200" y="58" width="140" height="24" rx="4" fill="rgba(16,185,129,0.22)" stroke="#10b981" />
+              <text x="270" y="74" text-anchor="middle" fill="#6ee7b7" font-size="9.5" font-weight="700">Z9 · AMR CHARGING (4 Pads)</text>
+              <!-- Picking Z4 -->
+              <rect class="ug-zone-rect active" data-zone="ZONE_PICKING" x="134" y="88" width="272" height="112" rx="6" fill="rgba(59,130,246,0.16)" stroke="#3b82f6" />
+              <text x="270" y="140" text-anchor="middle" fill="#bfdbfe" font-size="11" font-weight="700">Z4 · ORDER PICKING HALL</text>
+              <text x="270" y="156" text-anchor="middle" fill="#93c5fd" font-size="9">Core AMR Corridor &amp; Shelf Grid</text>
+              <!-- Bulk Z2 -->
+              <rect class="ug-zone-rect" data-zone="ZONE_BULK" x="414" y="14" width="112" height="86" rx="6" fill="rgba(96,165,250,0.16)" stroke="#60a5fa" />
+              <text x="470" y="58" text-anchor="middle" fill="#93c5fd" font-size="10" font-weight="700">Z2 · BULK STORAGE</text>
+              <!-- Sorting Z5 -->
+              <rect class="ug-zone-rect" data-zone="ZONE_SORTING" x="414" y="106" width="112" height="44" rx="6" fill="rgba(167,139,250,0.18)" stroke="#a78bfa" />
+              <text x="470" y="132" text-anchor="middle" fill="#ddd6fe" font-size="10" font-weight="700">Z5 · SORTING</text>
+              <!-- Packing Z6 -->
+              <rect class="ug-zone-rect" data-zone="ZONE_PACKING" x="414" y="156" width="112" height="44" rx="6" fill="rgba(16,185,129,0.18)" stroke="#10b981" />
+              <text x="470" y="182" text-anchor="middle" fill="#a7f3d0" font-size="10" font-weight="700">Z6 · PACKING</text>
+            </svg>
+          </div>
+
+          <div class="ug-card" id="ug-zone-info"></div>
+        </div>
+
+        <div class="ug-flow-strip" aria-label="Material Flow Pipeline">
+          <span class="ug-sec-eyebrow" style="margin: 0 8px 0 0;">Material Flow:</span>
+          <span class="ug-flow-node">Inbound</span><span class="ug-flow-arrow">→</span>
+          <span class="ug-flow-node">Storage</span><span class="ug-flow-arrow">→</span>
+          <span class="ug-flow-node">Picking</span><span class="ug-flow-arrow">→</span>
+          <span class="ug-flow-node">Sorting</span><span class="ug-flow-arrow">→</span>
+          <span class="ug-flow-node">Packing</span><span class="ug-flow-arrow">→</span>
+          <span class="ug-flow-node">Dispatch</span>
+        </div>
+
+        <div class="ug-grid-3" style="margin-top: 16px;">
+          <div class="ug-card">
+            <h3><i class="fa-solid fa-video"></i> Camera &amp; Zoom</h3>
+            <p>Left-drag to orbit around the warehouse, right-drag to pan across wings/yard, and scroll to zoom from facility-wide overview down to individual racks and AMRs.</p>
+          </div>
+          <div class="ug-card">
+            <h3><i class="fa-solid fa-hand-pointer"></i> Selecting AMRs &amp; Racks</h3>
+            <p>Click any AMR to inspect its live telemetry, path, and assignment; click any rack or dock bay to view SKU occupancy and active bay status.</p>
+          </div>
+          <div class="ug-card">
+            <h3><i class="fa-solid fa-layer-group"></i> Layer Visibility</h3>
+            <p>Use the floating layer bar in the 3D view to toggle zone overlays, planned routes, and traffic heatmaps without interrupting operations.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. AUTONOMOUS MOBILE ROBOT MANAGEMENT -->
+      <section class="ug-section" id="sec-amr-fleet" data-search-terms="amr fleet management robot lifecycle idle charging blocked error utilization battery">
+        <div class="ug-sec-header">
+          <div>
+            <span class="ug-sec-eyebrow">Section 4 · Fleet Operations</span>
+            <h2>Autonomous Mobile Robot (AMR) Management</h2>
+            <p class="ug-sec-sub">Click any lifecycle stage to understand how robots transition from idle standby to active task execution and charging.</p>
+          </div>
+          <span class="ug-badge">Robot Lifecycle</span>
+        </div>
+
+        <div class="ug-lifecycle-bar" id="ug-robot-lifecycle-bar">
+          <button class="ug-life-node active" data-rstate="idle">1. Idle</button>
+          <span class="ug-flow-arrow">→</span>
+          <button class="ug-life-node" data-rstate="assigned">2. Task Assigned</button>
+          <span class="ug-flow-arrow">→</span>
+          <button class="ug-life-node" data-rstate="navigation">3. Navigation</button>
+          <span class="ug-flow-arrow">→</span>
+          <button class="ug-life-node" data-rstate="execution">4. Task Execution</button>
+          <span class="ug-flow-arrow">→</span>
+          <button class="ug-life-node" data-rstate="completion">5. Completion → Idle</button>
+        </div>
+
+        <div class="ug-card" id="ug-robot-lifecycle-detail" style="margin-bottom: 16px;"></div>
+
+        <div class="ug-grid-2">
+          <div class="ug-card">
+            <h3><i class="fa-solid fa-circle-info"></i> Operational States Explained</h3>
+            <ul>
+              <li><strong>Active / Navigating:</strong> Executing a CBBA-assigned task along a WHCA* reservation path.</li>
+              <li><strong>Idle:</strong> Parked or awaiting next <code>TaskAnnouncement</code> auction with healthy battery.</li>
+              <li><strong>Charging:</strong> Docked on inductive pads <code>PAD_1</code>–<code>PAD_4</code> (managed by <code>charging_pad_node</code>).</li>
+              <li><strong>Blocked / Yielding:</strong> Temporarily holding for a peer in a mutex corridor or dynamic obstacle detected by <code>blockage_detector_node</code>.</li>
+              <li><strong>E-Stop / Safety Hold:</strong> Halted by <code>safety_supervisor_node</code> or operator E-Stop button.</li>
+            </ul>
+          </div>
+
+          <div class="ug-chart-card">
+            <h3>Fleet Utilization Breakdown (Illustrative Shift)</h3>
+            <p class="ug-chart-caption">Balanced active execution vs. charging &amp; idle standby maximizes daily picks.</p>
+            <div class="ug-chart-box"><canvas id="ug-chart-fleet-util"></canvas></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. TASK ALLOCATION AND SCHEDULING -->
+      <section class="ug-section" id="sec-task-allocation" data-search-terms="task allocation scheduling cbba auction priority lifecycle assignment">
+        <div class="ug-sec-header">
+          <div>
+            <span class="ug-sec-eyebrow">Section 5 · Decentralized Auctions</span>
+            <h2>Task Allocation &amp; Scheduling (CBBA)</h2>
+            <p class="ug-sec-sub">AM-CORD AI uses the implemented Consensus-Based Bundle Algorithm (<code>cbba_node.py</code>) so robots bid on tasks without a single point of failure.</p>
+          </div>
+          <span class="ug-badge live">Verified: cbba_node.py</span>
+        </div>
+
+        <div class="ug-lifecycle-bar" id="ug-task-lifecycle-bar">
+          <button class="ug-life-node active" data-tstate="created">Created</button>
+          <span class="ug-flow-arrow">→</span>
+          <button class="ug-life-node" data-tstate="queued">Queued (Announced)</button>
+          <span class="ug-flow-arrow">→</span>
+          <button class="ug-life-node" data-tstate="assigned">Assigned (CBBA Winner)</button>
+          <span class="ug-flow-arrow">→</span>
+          <button class="ug-life-node" data-tstate="progress">In Progress (Pickup/Dropoff)</button>
+          <span class="ug-flow-arrow">→</span>
+          <button class="ug-life-node" data-tstate="completed">Completed</button>
+        </div>
+
+        <div class="ug-card" id="ug-task-lifecycle-detail"></div>
+
+        <details class="ug-details">
+          <summary>Technical Deep-Dive: How CBBA Auction Consensus Works <i class="fa-solid fa-chevron-down"></i></summary>
+          <div class="ug-details-body">
+            When a task is created in the UI or <code>task_scenario_node</code>, a <code>TaskAnnouncement</code> is broadcast. Each AMR evaluates its marginal cost (distance to pickup + current bundle + priority weight) and publishes a bid. Through decentralized consensus (<code>TaskConsensus</code>), all peers agree on the winning AMR with zero central scheduler bottleneck. Operators can also boost a queued task's priority to <code>P100</code> from the Tasks tab.
+          </div>
+        </details>
+      </section>
+
+      <!-- 6. PATH PLANNING AND COLLISION AVOIDANCE -->
+      <section class="ug-section" id="sec-path-planning" data-search-terms="path planning collision avoidance whca orca lamport mutex safety supervisor obstacle reroute">
+        <div class="ug-sec-header">
+          <div>
+            <span class="ug-sec-eyebrow">Section 6 · Navigation Intelligence</span>
+            <h2>Path Planning &amp; Collision Avoidance</h2>
+            <p class="ug-sec-sub">Interactive demonstration of space-time routing (WHCA*) and dynamic obstacle rerouting.</p>
+          </div>
+          <span class="ug-badge sim">Interactive Simulation Demo</span>
+        </div>
+
+        <div class="ug-path-controls">
+          <div class="ug-field">
+            <label for="ug-path-robot">Select Robot</label>
+            <select id="ug-path-robot" class="ug-select">
+              <option value="robot_1">robot_1 (Cyan)</option>
+              <option value="robot_2">robot_2 (Green)</option>
+              <option value="robot_3">robot_3 (Amber)</option>
+              <option value="robot_4">robot_4 (Purple)</option>
+            </select>
+          </div>
+          <div class="ug-field">
+            <label for="ug-path-dest">Destination Rack / Dock</label>
+            <select id="ug-path-dest" class="ug-select">
+              <option value="rack_ne">RACK_EAST_NORTH_24</option>
+              <option value="rack_nw">RACK_WEST_NORTH_12</option>
+              <option value="dock_04">DOCK_04 (Outbound A)</option>
+              <option value="pad_2">PAD_2 (Charging)</option>
+            </select>
+          </div>
+          <button type="button" id="ug-toggle-obstacle-btn" class="ug-btn-secondary">
+            <i class="fa-solid fa-triangle-exclamation"></i> Toggle Simulated Obstacle
+          </button>
+        </div>
+
+        <div class="ug-path-canvas-wrap">
+          <div class="ug-zone-map-box">
+            <canvas id="ug-path-canvas" width="460" height="270" style="width: 100%; height: auto; display: block; border-radius: 6px;"></canvas>
+          </div>
+          <div class="ug-card" id="ug-path-explanation"></div>
+        </div>
+
+        <div class="ug-grid-3" style="margin-top: 16px;">
+          <div class="ug-card">
+            <h3>WHCA* Space-Time Planner</h3>
+            <p><code>whca_planner_node.py</code> plans 4D (x, y, heading, time) trajectories and shares <code>TrajectoryIntent</code> reservations so robots don't collide at intersections.</p>
+          </div>
+          <div class="ug-card">
+            <h3>Lamport Corridor Mutex</h3>
+            <p><code>corridor_mutex_node.py</code> coordinates single-lane aisles (<code>MC-NS-W</code>, <code>MC-NS-E</code>, <code>MC-EW-S</code>, <code>MC-EW-N</code>) using distributed logical clock grants.</p>
+          </div>
+          <div class="ug-card">
+            <h3>ORCA + Safety Supervisor</h3>
+            <p><code>orca_node.py</code> computes smooth reciprocal avoidance velocities, while <code>safety_supervisor_node.py</code> enforces hard E-Stop limits.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 7. OPERATIONAL ANALYTICS & EFFICIENCY CALCULATOR -->
+      <section class="ug-section" id="sec-analytics" data-search-terms="analytics kpi throughput utilization charging calculator orders fulfilled">
+        <div class="ug-sec-header">
+          <div>
+            <span class="ug-sec-eyebrow">Section 7 · Performance Intelligence</span>
+            <h2>Operational Analytics &amp; Capacity Calculator</h2>
+            <p class="ug-sec-sub">Understand key warehouse KPIs and use the interactive calculator to estimate fleet capacity.</p>
+          </div>
+          <span class="ug-badge sim">Illustrative KPIs &amp; Estimates</span>
+        </div>
+
+        <div class="ug-grid-2" style="margin-bottom: 18px;">
+          <div class="ug-chart-card">
+            <h3>Orders Received vs. Fulfilled (Hourly)</h3>
+            <p class="ug-chart-caption">Tracks backlog buildup when fulfillment lags incoming order waves.</p>
+            <div class="ug-chart-box"><canvas id="ug-chart-orders"></canvas></div>
+          </div>
+          <div class="ug-chart-card">
+            <h3>Throughput vs. Aisle Congestion</h3>
+            <p class="ug-chart-caption">Shows how congestion spikes reduce average task completion rate.</p>
+            <div class="ug-chart-box"><canvas id="ug-chart-throughput"></canvas></div>
+          </div>
+        </div>
+
+        <div class="ug-card" style="margin-bottom: 18px;">
+          <h3><i class="fa-solid fa-calculator"></i> Interactive Fleet Efficiency Calculator <span class="ug-badge sim" style="margin-left: 8px;">Illustrative Estimate Only</span></h3>
+          <p style="margin-bottom: 12px;">Adjust parameters below to estimate theoretical shift capacity. Outputs are illustrative planning estimates, not measured live telemetry.</p>
+          <div class="ug-calc-grid">
+            <div class="ug-field"><label for="calc-amrs">Available AMRs</label><input id="calc-amrs" class="ug-input" type="number" min="1" max="50" value="4" /></div>
+            <div class="ug-field"><label for="calc-tasks-hr">Avg Tasks / Robot / Hr</label><input id="calc-tasks-hr" class="ug-input" type="number" min="1" max="60" value="14" /></div>
+            <div class="ug-field"><label for="calc-time-min">Avg Task Time (min)</label><input id="calc-time-min" class="ug-input" type="number" min="0.5" max="30" step="0.5" value="3.5" /></div>
+            <div class="ug-field"><label for="calc-hours">Operating Hours</label><input id="calc-hours" class="ug-input" type="number" min="1" max="24" value="8" /></div>
+            <div class="ug-field"><label for="calc-active-tasks">Target Shift Tasks</label><input id="calc-active-tasks" class="ug-input" type="number" min="1" max="5000" value="380" /></div>
+          </div>
+          <div class="ug-calc-results" id="ug-calc-results"></div>
+        </div>
+      </section>
+
+      <!-- 8. HOW TO MAKE WAREHOUSE OPERATIONS MORE EFFICIENT -->
+      <section class="ug-section" id="sec-efficiency" data-search-terms="efficiency playbook idle robots congestion delayed fulfillment battery charging truck dock delays">
+        <div class="ug-sec-header">
+          <div>
+            <span class="ug-sec-eyebrow">Section 8 · Operational Playbook</span>
+            <h2>How to Make Warehouse Operations More Efficient</h2>
+            <p class="ug-sec-sub">Practical, scenario-based actions distinguishing automated coordination from operator decisions.</p>
+          </div>
+          <span class="ug-badge live">5 High-Impact Scenarios</span>
+        </div>
+
+        <div class="ug-scenario-card">
+          <h3>Scenario 1: Too Many Idle Robots</h3>
+          <div class="ug-scenario-cols">
+            <div><strong>How to Identify:</strong><p>Check the Fleet panel for robots in <code>IDLE</code> state while the <strong>Tasks</strong> tab shows queued orders.</p></div>
+            <div><strong>Software vs. Operator:</strong><p>CBBA automatically bids idle robots onto announced tasks; operators should verify no E-Stop or charging lock is active and inject/release queued tasks.</p></div>
+            <div><strong>Expected Benefit:</strong><p>Higher fleet utilization and faster wave clearance without adding hardware.</p></div>
+          </div>
+        </div>
+
+        <div class="ug-scenario-card">
+          <h3>Scenario 2: Warehouse Congestion</h3>
+          <div class="ug-scenario-cols">
+            <div><strong>How to Identify:</strong><p>Enable the traffic heatmap layer in 3D/Live Map and watch <code>CORRIDOR_MUTEX</code> wait logs in Live Events.</p></div>
+            <div><strong>Software vs. Operator:</strong><p>WHCA* &amp; Lamport Mutex automatically serialize single-aisle entry; operators can stagger dock waves or avoid clustering manual forklifts in picking aisles.</p></div>
+            <div><strong>Expected Benefit:</strong><p>Reduced deadlocks, fewer braking cycles, and steadier travel speeds.</p></div>
+          </div>
+        </div>
+
+        <div class="ug-scenario-card">
+          <h3>Scenario 3: Delayed Order Fulfillment</h3>
+          <div class="ug-scenario-cols">
+            <div><strong>How to Identify:</strong><p>Sort the <strong>Tasks</strong> tab by status/age and inspect <strong>Statistics</strong> for rising queue depth.</p></div>
+            <div><strong>Software vs. Operator:</strong><p>Click <code>⬆ P100</code> on urgent tasks to boost CBBA priority; rebalance pickers between <code>Z4</code> Picking and <code>Z6</code> Packing.</p></div>
+            <div><strong>Expected Benefit:</strong><p>Meets outbound SLA cutoffs for priority shipments.</p></div>
+          </div>
+        </div>
+
+        <div class="ug-scenario-card">
+          <h3>Scenario 4: Low Battery or Charging Bottlenecks</h3>
+          <div class="ug-scenario-cols">
+            <div><strong>How to Identify:</strong><p>Monitor battery percentages on robot cards and occupancy at <code>PAD_1</code>–<code>PAD_4</code> (<code>Z9</code>).</p></div>
+            <div><strong>Software vs. Operator:</strong><p><code>charging_pad_node</code> tracks pad alignment and recharge cycles; operators should stagger shift breaks so all 4 AMRs don't deplete simultaneously.</p></div>
+            <div><strong>Expected Benefit:</strong><p>Eliminates mid-wave fleet blackouts.</p></div>
+          </div>
+        </div>
+
+        <div class="ug-scenario-card">
+          <h3>Scenario 5: Truck &amp; Dock Delays</h3>
+          <div class="ug-scenario-cols">
+            <div><strong>How to Identify:</strong><p>Inspect <code>Z8</code> Loading Docks and <code>Z10</code> Yard truck badges (<code>TRK-01</code>–<code>TRK-06</code>) in the 3D Digital Twin.</p></div>
+            <div><strong>Software vs. Operator:</strong><p>Pre-stage outbound pallets in <code>Z7</code> before truck arrival and assign available bays (e.g., <code>Dock 05</code>, <code>Dock 07</code>) early.</p></div>
+            <div><strong>Expected Benefit:</strong><p>Shorter truck turnaround time and lower yard congestion.</p></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 9. TROUBLESHOOTING & FAQ -->
+      <section class="ug-section" id="sec-troubleshooting" data-search-terms="troubleshooting faq robot not moving unavailable task not assigned congested aisle path not generated 3d not loading">
+        <div class="ug-sec-header">
+          <div>
+            <span class="ug-sec-eyebrow">Section 9 · Diagnostics &amp; Support</span>
+            <h2>Troubleshooting &amp; Searchable FAQ</h2>
+            <p class="ug-sec-sub">Filter common issues below or expand any item for root causes and verified recovery steps.</p>
+          </div>
+          <div class="ug-field" style="min-width: 240px;">
+            <input type="search" id="ug-faq-filter" class="ug-input" placeholder="Filter FAQs (e.g., E-Stop, 3D, CBBA)..." aria-label="Filter FAQ items" />
+          </div>
+        </div>
+
+        <div id="ug-faq-list">
+          <details class="ug-details ug-faq-item" open>
+            <summary>Robot is not moving even though a task is assigned <i class="fa-solid fa-chevron-down"></i></summary>
+            <div class="ug-details-body"><strong>Possible Cause:</strong> Global E-Stop is active, simulation is paused, or robot is waiting on a Lamport Corridor Mutex grant.<br><strong>Investigate:</strong> Check navbar Pause/E-Stop state and filter <strong>Live Events &amp; Logs</strong> by <code>SAFETY</code> or <code>MUTEX</code>.<br><strong>Solution:</strong> Release E-Stop or click Play; if waiting on a peer, WHCA* clears automatically once the aisle is free.</div>
+          </details>
+          <details class="ug-details ug-faq-item">
+            <summary>Robot shows unavailable or charging <i class="fa-solid fa-chevron-down"></i></summary>
+            <div class="ug-details-body"><strong>Possible Cause:</strong> Battery dropped below threshold and the robot is docked on <code>PAD_1</code>–<code>PAD_4</code>.<br><strong>Investigate:</strong> Inspect robot battery % in the Fleet panel.<br><strong>Solution:</strong> Allow recharge to complete before assigning high-priority tasks.</div>
+          </details>
+          <details class="ug-details ug-faq-item">
+            <summary>Task remains in CBBA_AUCTION and is not assigned <i class="fa-solid fa-chevron-down"></i></summary>
+            <div class="ug-details-body"><strong>Possible Cause:</strong> All AMRs are busy or battery-locked.<br><strong>Investigate:</strong> Check active AMR count in the top strip and open <strong>Tasks</strong>.<br><strong>Solution:</strong> Boost urgent tasks with <code>⬆ P100</code> so they win the next CBBA auction round.</div>
+          </details>
+          <details class="ug-details ug-faq-item">
+            <summary>Congested aisle or repeated yielding <i class="fa-solid fa-chevron-down"></i></summary>
+            <div class="ug-details-body"><strong>Possible Cause:</strong> Multiple AMRs requesting the same single-lane corridor (<code>MC-NS-W/E</code> or <code>MC-EW-N/S</code>).<br><strong>Investigate:</strong> Toggle the traffic heatmap in the 3D view and inspect <code>CORRIDOR_MUTEX</code> events.<br><strong>Solution:</strong> Stagger new task announcements across West, Center, and East zones.</div>
+          </details>
+          <details class="ug-details ug-faq-item">
+            <summary>Path not generated or blocked by obstacle <i class="fa-solid fa-chevron-down"></i></summary>
+            <div class="ug-details-body"><strong>Possible Cause:</strong> Persistent blockage detected by <code>blockage_detector_node</code> or invalid target outside <code>[-22.5, 22.5] × [-30, 30]</code>.<br><strong>Investigate:</strong> Inspect target coordinates in the Task JSON modal.<br><strong>Solution:</strong> Clear physical obstacle or reassign to an accessible rack.</div>
+          </details>
+          <details class="ug-details ug-faq-item">
+            <summary>3D Warehouse visualization not loading <i class="fa-solid fa-chevron-down"></i></summary>
+            <div class="ug-details-body"><strong>Possible Cause:</strong> WebGL disabled in browser or CDN blocked for Babylon.js.<br><strong>Investigate:</strong> Open browser DevTools Console for WebGL/network errors.<br><strong>Solution:</strong> Enable hardware acceleration or switch to the 2D canvas view in <strong>Live Map</strong>.</div>
+          </details>
+        </div>
+      </section>
+
+      <!-- PREV / NEXT NAVIGATION FOOTER -->
+      <div class="ug-sec-footer">
+        <button type="button" class="ug-btn-secondary" id="ug-prev-sec"><i class="fa-solid fa-arrow-left"></i> Previous Section</button>
+        <a href="index.html" class="ug-btn-primary"><i class="fa-solid fa-gauge-high"></i> Return to Command Center</a>
+        <button type="button" class="ug-btn-secondary" id="ug-next-sec">Next Section <i class="fa-solid fa-arrow-right"></i></button>
+      </div>
+
+    </main>
+  </div>
+
+  <!-- Scripts: Chart.js + Shared Theme Manager + Warehouse Config + User Guide Logic -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+  <script src="theme-manager.js?v=cc_v2"></script>
+  <script src="warehouse-config.js?v=cc_v2"></script>
+  <script src="user-guide.js?v=1"></script>
+</body>
+</html>
