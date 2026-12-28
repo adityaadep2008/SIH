@@ -193,3 +193,47 @@ def test_expired_waiting_candidate_never_reaches_model():
     assert len(futures) == 1
     assert records[-1]['candidate_key'] == 'waiting'
     assert records[-1]['prediction_reason'] == 'expired_before_inference'
+
+
+def test_cbba_eta_freeze_counts_only_new_open_auction_bids(monkeypatch):
+    import rclpy
+    from geometry_msgs.msg import Pose2D
+    from sih_amr_interfaces.msg import Task, TaskConsensus
+
+    from sih_amr_fleet.cbba_node import CbbaNode
+
+    monkeypatch.setenv('SIH_ETA_ENABLED', 'true')
+    monkeypatch.setenv('SIH_ETA_BID_SHADOW', 'true')
+    if not rclpy.ok():
+        rclpy.init()
+    node = CbbaNode()
+    try:
+        node.pose = Pose2D()
+        now = node.get_clock().now().nanoseconds / 1e9
+        records, packets = [], []
+        monkeypatch.setattr(node, 'publish_eta_event', lambda _pub, record: records.append(record))
+        monkeypatch.setattr(node, 'publish_consensus', packets.append)
+        for name in ('executing', 'committed_unconfirmed', 'open'):
+            task = Task(task_id=name)
+            task.expires_at.sec = int(now) + 60
+            node.tasks[name] = task
+            node.own_bids[name] = (1015., 1)
+        node.executing_tasks['executing'] = ('robot_2', now)
+        node.execution_confirmed_tasks.add('executing')
+        node.executing_tasks['committed_unconfirmed'] = ('robot_3', now)
+        node.bid_views['committed_unconfirmed'] = {}
+
+        node.run_round()
+        assert node.own_bids['executing'][0] < 1000.
+        assert [(m.task_id, m.event) for m in packets] == [
+            ('executing', TaskConsensus.CLAIM),
+            ('committed_unconfirmed', TaskConsensus.BID),
+            ('committed_unconfirmed', TaskConsensus.CLAIM),
+            ('open', TaskConsensus.BID),
+        ]
+        assert [(e['task_id'], e['competitive']) for e in records] == [('open', True)]
+
+        node.run_round()
+        assert len(records) == 1
+    finally:
+        node.destroy_node()

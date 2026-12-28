@@ -649,14 +649,9 @@ class CbbaNode(Node):
 
             own_bid_value, own_bid_epoch = freeze_auction_value(
                 self.own_bids, task.task_id, (self.bid(task), 1))
+            eta_freeze_time = None
             if self.eta_bid_cache is not None and previous_bid != (own_bid_value, own_bid_epoch):
-                self.eta_bid_generation += 1
-                observation = self.eta_bid_cache.freeze(
-                    task_identity(task), task.task_id, now_seconds(self), own_bid_value,
-                    math.isfinite(own_bid_value) and 0 <= own_bid_value < BUSY_BID_FLOOR,
-                    self.eta_bid_generation,
-                )
-                self.publish_eta_event(self.eta_freeze_pub, observation)
+                eta_freeze_time = now_seconds(self)
 
             committed = self.executing_tasks.get(task.task_id)
             if committed is not None:
@@ -724,6 +719,16 @@ class CbbaNode(Node):
                 )
             self.bid_views.setdefault(task.task_id, {})[self.robot_id] = bid_msg
             self.publish_consensus(bid_msg)
+            if eta_freeze_time is not None:
+                # Only new open-auction BIDs count. The committed-task path can
+                # recalculate a local score or refresh a BID to maintain quorum.
+                self.eta_bid_generation += 1
+                observation = self.eta_bid_cache.freeze(
+                    task_identity(task), task.task_id, eta_freeze_time, own_bid_value,
+                    math.isfinite(own_bid_value) and 0 <= own_bid_value < BUSY_BID_FLOOR,
+                    self.eta_bid_generation,
+                )
+                self.publish_eta_event(self.eta_freeze_pub, observation)
             participants = self.consensus_participants.setdefault(task.task_id, set())
             participants.add(self.robot_id)
 
