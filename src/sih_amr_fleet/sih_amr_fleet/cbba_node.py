@@ -134,8 +134,10 @@ class CbbaNode(Node):
                 self.on_execution, TASK_EXECUTION_QOS)
         self.create_subscription(FleetHealth, '/fleet/health', self.on_health, FLEET_STATE_QOS)
         self.eta_bid_cache = None
+        self.eta_scoring = False
         if os.environ.get('SIH_ETA_ENABLED') == 'true' and os.environ.get('SIH_ETA_BID_SHADOW') == 'true':
             self.eta_bid_cache = BidEtaCache(self.robot_id, self.session_id)
+            self.eta_scoring = os.environ.get('SIH_ETA_BID_SCORING') == 'true'
             self.eta_bid_pose_stamp = None
             self.eta_bid_generation = 0
             self.eta_dwell = {}
@@ -568,10 +570,7 @@ class CbbaNode(Node):
         cy = round((pose.y - self.origin_y) / self.resolution)
         return (max(0, min(cx, self.width - 1)), max(0, min(cy, self.height - 1)))
 
-    def bid(self, task):
-        if self.pose is None:
-            return UNAVAILABLE_BID
-
+    def nominal_travel_time(self, task):
         # Base travel distance using 2D static grid A* (respects shelf rows & walls)
         if self.static_blocked:
             amr_cell = self.to_cell(self.pose)
@@ -592,15 +591,63 @@ class CbbaNode(Node):
                 math.hypot(task.dropoff.x - task.pickup.x, task.dropoff.y - task.pickup.y)
             )
 
-        base_bid = travel_dist / max(self.max_speed, 0.1)
+        return travel_dist / max(self.max_speed, 0.1)
 
+    @staticmethod
+    def priority_adjusted_bid(task, travel_time):
         # Priority discount (higher priority = lower bid value / more attractive)
         priority_discount = (task.priority / 100.0) * 10.0
-        calculated_bid = max(1.0, base_bid - priority_discount)
+        return max(1.0, travel_time - priority_discount)
+
+    def bid(self, task):
+        if self.pose is None:
+            return UNAVAILABLE_BID
+        calculated_bid = self.priority_adjusted_bid(task, self.nominal_travel_time(task))
         busy_self = self.busy_robots.get(self.robot_id)
         if busy_self is not None and busy_self[0] != task.task_id:
             calculated_bid += BUSY_BID_FLOOR
         return calculated_bid
+
+    def score_eta_bid(self, task, freeze_time):
+        """Price model-estimated delay on a new idle bid using a full-task reference."""
+        travel_time = self.nominal_travel_time(task)
+        baseline = self.priority_adjusted_bid(task, travel_time)
+        baseline_wire = float32_wire_value(baseline)
+        observation = self.eta_bid_cache.freeze(
+            task_identity(task), task.task_id, freeze_time, baseline,
+            0 <= baseline_wire < BUSY_BID_FLOOR, self.eta_bid_generation + 1,
+        )
+        observation.update(
+            baseline_bid_score=baseline_wire if math.isfinite(baseline_wire) else None,
+            applied_delay_s=0.0, eta_scoring_reason=observation['eta_reason'],
+        )
+        if not observation['competitive']:
+            observation['eta_scoring_reason'] = 'noncompetitive_baseline'
+            return baseline, observation
+        if not observation['eta_ready']:
+            return baseline, observation
+
+        dwell = (task.pickup_wait_s, task.dropoff_wait_s)
+        if not all(math.isfinite(wait) and wait > 0.0 for wait in dwell):
+            observation['eta_scoring_reason'] = 'unknown_planned_dwell'
+            return baseline, observation
+        reference = travel_time + sum(dwell)
+        residual = observation['predicted_travel_time_s'] - reference
+        delay = min(max(0.0, residual), 0.10 * travel_time, 30.0)
+        adjusted = self.priority_adjusted_bid(task, travel_time + delay)
+        adjusted_wire = float32_wire_value(adjusted)
+        observation.update(eta_reference_duration_s=reference, eta_delay_residual_s=residual)
+        if not 0 <= adjusted_wire < BUSY_BID_FLOOR:
+            observation['eta_scoring_reason'] = 'would_cross_busy_floor'
+            return baseline, observation
+        if adjusted_wire == baseline_wire:
+            observation['eta_scoring_reason'] = 'no_wire_score_change'
+            return baseline, observation
+        observation.update(
+            bid_score=adjusted_wire, eta_applied=True, applied_delay_s=delay,
+            eta_scoring_reason='delay_applied',
+        )
+        return adjusted, observation
 
     def run_round(self):
         if self.pose is None:
@@ -647,8 +694,14 @@ class CbbaNode(Node):
                 if task.task_id not in self.own_bids or self.own_bids[task.task_id][0] < BUSY_BID_FLOOR:
                     self.own_bids[task.task_id] = (self.bid(task), 1)
 
+            observation = None
+            if (self.eta_scoring and busy_self is None and task.task_id not in self.own_bids
+                    and task.task_id not in self.executing_tasks):
+                proposed_bid, observation = self.score_eta_bid(task, now_seconds(self))
+            else:
+                proposed_bid = self.bid(task)
             own_bid_value, own_bid_epoch = freeze_auction_value(
-                self.own_bids, task.task_id, (self.bid(task), 1))
+                self.own_bids, task.task_id, (proposed_bid, 1))
             eta_freeze_time = None
             if self.eta_bid_cache is not None and previous_bid != (own_bid_value, own_bid_epoch):
                 eta_freeze_time = now_seconds(self)
@@ -723,11 +776,14 @@ class CbbaNode(Node):
                 # Only new open-auction BIDs count. The committed-task path can
                 # recalculate a local score or refresh a BID to maintain quorum.
                 self.eta_bid_generation += 1
-                observation = self.eta_bid_cache.freeze(
-                    task_identity(task), task.task_id, eta_freeze_time, own_bid_value,
-                    math.isfinite(own_bid_value) and 0 <= own_bid_value < BUSY_BID_FLOOR,
-                    self.eta_bid_generation,
-                )
+                if observation is None:
+                    observation = self.eta_bid_cache.freeze(
+                        task_identity(task), task.task_id, eta_freeze_time, own_bid_value,
+                        math.isfinite(own_bid_value) and 0 <= own_bid_value < BUSY_BID_FLOOR,
+                        self.eta_bid_generation,
+                    )
+                    if self.eta_scoring:
+                        observation['eta_scoring_reason'] = 'ineligible_for_scoring'
                 self.publish_eta_event(self.eta_freeze_pub, observation)
             participants = self.consensus_participants.setdefault(task.task_id, set())
             participants.add(self.robot_id)

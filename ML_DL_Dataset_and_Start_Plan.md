@@ -2,6 +2,8 @@
 
 ## SIH 2026 PS 26123 — Decentralised Multi-AMR Fleet
 
+This is the original ML/DL research and data plan. The live ETA adapter and the first opt-in scoring runs are now documented in the [ETA rollout plan](ML_ETA_CORRECTION_PLAN.md) and [ARM64 pilot](CURRENT_IMPLEMENTATION_GUIDE.md#12-arm64-ml-scoring-pilot). Use `--ml-shadow` to collect forecast observations with deterministic bids. Use `--compare` on the Mac VM to collect separate baseline and scoring runs on matching seeds. The vision dataset work remains a separate workstream.
+
 This guide answers the first practical question for the ML and DL members: **“Where do I get data, and what do I build first?”**
 
 The two members should not look for the same dataset, because they are solving different problems.

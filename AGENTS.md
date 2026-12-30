@@ -82,6 +82,8 @@ The verified baseline algorithms that achieved 20/20 flawless task completion (W
 
 # Technical Architecture & Reference Guide
 
+For the active ARM64 VMware environment, Gazebo world location, and collection modes, use the [current implementation guide](CURRENT_IMPLEMENTATION_GUIDE.md). The environment and shell aliases below describe an earlier AMD64 bench.
+
 ## System & Environment Specifications
 
 - **Operating System**: Ubuntu 24.04.4 LTS (Noble Numbat) x86_64 (`Linux 7.0.0-31-generic`)

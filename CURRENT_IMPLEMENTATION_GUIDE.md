@@ -13,12 +13,26 @@ The workspace needs the SIH overlay and the companion `warehouse_world_custom` d
 To run the desktop dashboard and Gazebo GUI on the ARM64 VMware system:
 
 ```bash
-SIH_NVIDIA_OFFLOAD=0 python3 ~/amr_ws/src/SIH/scripts/run_desktop_data_collection.py --gui
+python3 ~/amr_ws/src/SIH/scripts/run_mac_vm_data_collection.py --frontend --gui
 ```
 
-The desktop runner starts one 12-task run by default. It enables random tasks, telemetry recording, and the temporary obstacle spawner. It starts headless when `--gui` is omitted. `SIH_NVIDIA_OFFLOAD=0` clears the runner's NVIDIA-specific overrides for VMware. Use `--dds` when the run should use Cyclone DDS.
+Both runners default to one 12-task run with deterministic control, Zenoh, and the frontend and Gazebo GUI off. They enable random tasks, telemetry recording, and the temporary obstacle spawner. Use `--ml-shadow` to record ETA predictions with deterministic bids or `-ml` to let fresh ETA predictions adjust new CBBA bids. Use `--dds` for Cyclone DDS. The Mac VM runner disables NVIDIA offload automatically. Use `--help` with either runner for the full CLI.
 
 The launcher starts the clock bridge and carrier, then spawns robots sequentially. Each robot must pass entity, interface, and Gazebo position/yaw checks before the desktop runner's three-second settling pause. The launcher rechecks every dock pose before starting the fleet nodes. The first desktop run uses ROS domain `11` and subsequent runs use `10 + (run_index % 40)`. Use the domain printed by the runner when inspecting ROS topics. The separate `launch_four_lite.sh` workflow uses the minimal TurtleBot launch path, defaults to Cyclone DDS and domain `42`, and has a 20-second settle default.
+
+### Warehouse assets and transfer
+
+The active SDFormat 1.10 world is `~/amr_ws/src/warehouse_world_custom/worlds/small_warehouse/warehouse_clean.sdf`. The Gazebo world name is `default`. The SDF defines the static warehouse, charging pads, and a 0.02-second maximum physics step. The fleet launcher adds the robots and the kinematic carrier at runtime.
+
+Transfer the companion directory as a ZIP with its `models/`, `worlds/`, `maps/`, and upstream `LICENSE`. Preserve the directory layout because the active SDF uses a `file://models/...` shelf-mesh URI and that mesh uses relative texture paths. To open the extracted world directly with Gazebo Harmonic:
+
+```bash
+cd /path/to/warehouse_world_custom
+export GZ_SIM_RESOURCE_PATH="$PWD:$PWD/models${GZ_SIM_RESOURCE_PATH:+:$GZ_SIM_RESOURCE_PATH}"
+gz sim -r worlds/small_warehouse/warehouse_clean.sdf
+```
+
+For a fleet run, put the extracted directory beside `src/SIH` or set `WAREHOUSE_DIR` to its root. The collector's `--world PATH` selects the SDF. The resource root still controls where Gazebo resolves the world assets.
 
 ---
 
@@ -36,7 +50,23 @@ Run records are under `~/amr_ws/log/sih_data_collection/desktop_data_collection_
 
 The next sections retain the previously reported AMD64 benchmark figures. The one- and two-run baselines predate the 40-run campaign. The tables describe those historical samples and hardware.
 
-### 1.2 Historical AMD64 Multi-Run Results
+### 1.2 ARM64 ML Scoring Pilot
+
+The 2026-12-30 pilot used the native VMware guest, Gazebo Harmonic/Ogre2, four AMRs at 0.46 m/s, the kinematic LiDAR carrier, Zenoh, headless operation, and the default unthrottled physics profile. All reported completions are unique tasks with an observed `COMPLETED` execution record.
+
+| Mode and local start time (IST) | Seed | Completed | Fresh ETA at freeze | Bids changed by ML | Simulated makespan | Wall time from invocation |
+|---|---:|---:|---:|---:|---:|---:|
+| Baseline 16:44:48 | 1001 | 25 | — | — | 3,088.2 s | 34m 32s |
+| ML scoring 17:19:45 | 1001 | 25 | 36/58 | 20/58 | 3,051.6 s | 34m 46s |
+| ML scoring 17:54:38 | 1002 | 25 | 51/65 | 38/65 | 2,699.4 s | 31m 10s |
+
+Simulated makespan is measured from the first task announcement to the 25th completion. The denominator for ETA coverage is new competitive local bid freezes. Comparing the seed-1001 runs, task geometries matched for all 36 announcements. Scoring completed 36.6 simulation seconds sooner and took about 14 seconds more wall time. The seed-1002 baseline stopped during startup, so its ML run remains unpaired.
+
+The two scoring runs had no logged failed tasks, duplicate executors, or collision events. The second run logged three completed retreats. The adjusted scores matched nine and eighteen committed winning bids, respectively. In seed 1002, `rnd_task_002` shows a rank reversal within the observed auction. Robot 4's nominal bid of 181.63 became 200.54, above robot 2's unchanged 194.67, and the fleet committed robot 2 with 4/4 quorum. One matched seed and these pilot traces establish scoring behavior. An estimate of the performance effect requires more completed pairs.
+
+The two scoring runs are in `desktop_data_collection_20261230_171945_720119_ml_scoring/` under the collection log root. The baseline and interrupted startup are in `desktop_data_collection_20261230_164448_395565_deterministic_baseline/`.
+
+### 1.3 Historical AMD64 Multi-Run Results
 
 The historical tables report a one-run baseline, a two-run baseline, and a 40-run AMD64 campaign at the **0.46 m/s** speed profile. The 40-run campaign reported **988 completed tasks** and **685,115 pose samples**.
 
@@ -60,7 +90,7 @@ The historical tables report a one-run baseline, a two-run baseline, and a 40-ru
 
 ---
 
-### 1.3 Pose Stability & Quarterly Drift Analysis (685,115 Samples)
+### 1.4 Pose Stability & Quarterly Drift Analysis (685,115 Samples)
 
 The historical audit grouped 685,115 pose samples across 40 runs into four chronological quarters to assess whether map-to-Gazebo pose error increased during the runs:
 
@@ -75,7 +105,7 @@ Mean pose error stayed between 2.33 cm and 2.50 cm across the four reported quar
 
 ---
 
-### 1.4 Speed Profiles, Task Durations & Fleet Throughput Metrics
+### 1.5 Speed Profiles, Task Durations & Fleet Throughput Metrics
 
 The following metrics quantify kinematics, task execution durations, and wall-time throughput derived from the 40-run telemetry dataset:
 
@@ -503,17 +533,30 @@ $$v_{\text{safe}} = \sqrt{2 a_{\text{decel}} \max(0.0, d_{\text{clearance}} - d_
 From the SIH repository root, use the runner's `--runs`, `--tasks`, and `--speed` options to choose the run count, completed-task target per run, and tracking speed:
 
 ```bash
-SIH_NVIDIA_OFFLOAD=0 python3 scripts/run_desktop_data_collection.py --gui --runs 2 --tasks 20 --speed 0.46
+python3 scripts/run_mac_vm_data_collection.py --runs 2 --tasks 20 --speed 0.46
 ```
 
-Run logs normally go to `~/amr_ws/log/sih_data_collection/desktop_data_collection_<timestamp>/desktop_run_*/`. The runner checks `SIH_DATA_LOG_DIR` first and also supports the legacy `AMR_WS_LOG_DIR` setting.
+On the Mac VM, add `--compare` to run the baseline batch followed by the ML scoring batch with matching seeds, per-run task targets, and launch settings. The task generator draws matching task parameters by seed, while dispatch timing depends on how each fleet executes its work.
+
+```bash
+python3 scripts/run_mac_vm_data_collection.py --compare --runs 6 --tasks 25 --timeout 14400
+```
+
+In comparison mode, `--runs` is per batch. Run index `N` uses `--seed + N`, starting with index 1. The example runs twelve cycles in total and caps each at four wall-clock hours. Both interfaces can be enabled independently, and `--dds` selects Cyclone DDS.
+
+Scoring mode compares a fresh forecast with the nominal two-leg travel time plus the planned pickup and dropoff dwells. Positive predicted delay can add up to 10% of nominal travel time, capped at 30 simulation seconds, before the existing priority discount. A missing forecast, unknown dwell, or an adjustment that crosses the busy-bid threshold leaves the original score. The current ETA model uses live feature proxies and this scoring mode is experimental.
+
+Run logs normally go under `~/amr_ws/log/sih_data_collection/`. The batch and run directories end in `deterministic_baseline`, `ml_shadow`, or `ml_scoring`. Paired batches share a timestamp and log a `comparison_id`. In scoring mode, `eta_bid_freeze` records show whether a forecast changed the bid, the baseline score, and any fallback reason. The runner checks `SIH_DATA_LOG_DIR` first and also supports the legacy `AMR_WS_LOG_DIR` setting.
 
 | File | What to inspect |
 |---|---|
 | `launcher.log` | Server startup, per-robot bring-up, pose checks, and GUI messages. |
-| `run_events.jsonl` | Timestamped startup, selected middleware, readiness gates, and exit status. |
-| `fleet_telemetry.jsonl` | Run manifest, task execution, robot state, recovery, and safety events. For RTF, compare changes in simulation `logged_at` with host `wall_logged_at` for the same event stream. |
+| `run_events.jsonl` | Collection mode and actual random seed, timestamped startup, selected middleware, readiness gates, and exit status. |
+| `fleet_telemetry.jsonl` | Run manifest with mode, seed, and optional comparison ID. Includes task execution, robot state, recovery, and safety events. For RTF, compare changes in simulation `logged_at` with host `wall_logged_at` in the same event stream. |
+| `eta_bid_freeze` records | Use `competitive=true` for the denominator, `eta_ready` for a fresh forecast, and `eta_applied` for a changed wire score. `baseline_bid_score`, `bid_score`, `applied_delay_s`, and `eta_scoring_reason` explain scoring and fallback. |
 | `kinematic_carrier.log` | Gazebo pose request success, latency, and dispatch rate. The configured 50 Hz integration timer and actual Gazebo pose delivery rate are separate measurements. |
+
+For comparisons, verify both runs reached the same completion target and pair by actual seed and settings. A launcher exit status of 130 can follow normal teardown after the target or an interruption. Use the unique `task_execution` records with phase 4 for the completion count. Lean telemetry suppresses repeated `task_consensus` events with the same sender, task, winner, epoch, and event type, even when a score was recomputed. Cross-check `eta_bid_freeze` with the unanimous commit in `fleet.log` when auditing winning scores. Task-start ETA error in `eta_outcome` is a separate measurement from bid-time coverage.
 
 ### 7.2 Ground-truth pose verification
 

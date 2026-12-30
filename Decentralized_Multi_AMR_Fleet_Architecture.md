@@ -2,6 +2,8 @@
 
 ## Production-oriented architecture for SIH 2026 — PS 26123
 
+This document describes the production-oriented design. The [current implementation guide](CURRENT_IMPLEMENTATION_GUIDE.md) records the ARM64 Gazebo implementation and validation. The currently deployed estimator is the isolated `final_v1` ETA worker. Shadow mode observes predictions and the opt-in scoring experiment applies bounded delay to CBBA bids. Per-robot congestion prediction and WHCA* cost integration remain design proposals.
+
 **Version:** 3.0 (consolidated design)  
 **Platform:** ROS 2 + DDS, Gazebo simulation first; portable to Raspberry Pi 4 / Jetson-class AMRs  
 **Scope:** 3+ autonomous mobile robots (AMRs) operating in a dynamic warehouse with decentralised coordination, safe shared-space navigation, task reallocation, edge execution, and a live fleet dashboard.
@@ -384,7 +386,7 @@ Observations have a TTL and require re-observation to persist. This prevents “
 
 The architecture uses AI where it is valuable and safe: predicting which route or robot assignment is likely to be faster. It does **not** ask an ML model to make emergency braking or collision decisions.
 
-### `edge_congestion_predictor_node`
+### Proposed `edge_congestion_predictor_node`
 
 Runs locally on each AMR using a compact model such as a small gradient-boosted model or tiny ONNX MLP. Candidate inputs include:
 

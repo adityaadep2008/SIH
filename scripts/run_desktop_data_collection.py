@@ -42,6 +42,9 @@ C_WHITE = "\033[37m"
 C_BG_BLUE = "\033[44m"
 C_BG_DARK = "\033[100m"
 PHYSICS_MAX_STEP_SIZE_S = 0.02
+BASELINE = "deterministic_baseline"
+ML_SHADOW = "ml_shadow"
+ML_SCORING = "ml_scoring"
 
 
 def collection_log_root() -> Path:
@@ -124,6 +127,8 @@ class DesktopCycleRun:
         target_rtf: Optional[float] = None,
         use_dds: bool = False,
         frontend_dir: Optional[Path] = None,
+        mode: str = BASELINE,
+        comparison_id: Optional[str] = None,
     ):
         self.run_index = run_index
         self.total_runs = total_runs
@@ -136,7 +141,10 @@ class DesktopCycleRun:
         self.target_rtf = target_rtf
         self.use_dds = use_dds
         self.frontend_dir = frontend_dir
-        self.run_id = f"desktop_run_{run_index:03d}_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        self.mode = mode
+        self.comparison_id = comparison_id
+        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        self.run_id = f"desktop_run_{run_index:03d}_{timestamp}_{self.mode}"
         self.log_dir = base_dir / self.run_id
         self.log_dir.mkdir(parents=True, exist_ok=True)
         
@@ -150,6 +158,7 @@ class DesktopCycleRun:
         self.eta_model_errors = []
         self.eta_shadow_compared = 0
         self.eta_shadow_before_bid = 0
+        self.eta_applied_bids = 0
         self.ready_robots: Set[str] = set()
         self.robot_status: Dict[str, str] = {f"robot_{i}": "IDLE" for i in range(1, self.fleet_count + 1)}
         self.start_time: float = 0.0
@@ -363,6 +372,18 @@ class DesktopCycleRun:
                     )
 
     def execute(self, tracking_speed: float = 0.46, settle_s: int = 3, seed: int = 1000) -> bool:
+        with self.events_file.open("a", encoding="utf-8") as events:
+            events.write(json.dumps({
+                "event_type": "collection_mode",
+                "wall_epoch_s": time.time(),
+                "run_id": self.run_id,
+                "mode": self.mode,
+                "ml_enabled": self.mode != BASELINE,
+                "ml_scoring_enabled": self.mode == ML_SCORING,
+                "seed": seed + self.run_index,
+                "comparison_id": self.comparison_id,
+                "run_index": self.run_index,
+            }) + "\n")
         self.clean_lingering_processes()
         self.start_time = time.time()
         
@@ -379,8 +400,11 @@ class DesktopCycleRun:
             env.pop("SIH_DASHBOARD_FRONTEND_DIR", None)
         env["FLEET_RANDOM_TASKS"] = "true"
         env["FLEET_RECORD_DATA"] = "true"
-        env.setdefault("SIH_ETA_ENABLED", "true")
-        env.setdefault("SIH_ETA_BID_SHADOW", "true")
+        env["SIH_COLLECTION_MODE"] = self.mode
+        env["SIH_COMPARISON_ID"] = self.comparison_id or ""
+        env["SIH_ETA_ENABLED"] = "false" if self.mode == BASELINE else "true"
+        env["SIH_ETA_BID_SHADOW"] = env["SIH_ETA_ENABLED"]
+        env["SIH_ETA_BID_SCORING"] = "true" if self.mode == ML_SCORING else "false"
         env["FLEET_COUNT"] = str(self.fleet_count)
         env["RENDER_ENGINE"] = "ogre2"
         env["SENSOR_PROFILE"] = "fleet"
@@ -436,6 +460,7 @@ class DesktopCycleRun:
         if self.target_rtf is not None:
             print(f" {C_CYAN}Requested RTF Cap:{C_RESET} {self.target_rtf:g}x ({self.target_rtf / PHYSICS_MAX_STEP_SIZE_S:g} Hz server update rate)")
         print(f" {C_CYAN}Log Directory:{C_RESET}     {self.log_dir}")
+        print(f" {C_CYAN}Collection Mode:{C_RESET}   {self.mode}")
         print(f" {C_CYAN}Middleware:{C_RESET}        {mw_desc}")
         print(f" {C_CYAN}Domain ID:{C_RESET}         {run_domain_id} (Range [10, 49]) | Seed: {seed + self.run_index}")
         print(f" {C_CYAN}Fleet Architecture:{C_RESET}Consolidated Agent Processes, 50 Hz Physics, Lean Telemetry\n")
@@ -454,6 +479,7 @@ class DesktopCycleRun:
         output_queue = queue.Queue()
         launcher_log_path = self.log_dir / "launcher.log"
         launcher_log_fd = open(launcher_log_path, "w", encoding="utf-8", buffering=1)
+        launcher_log_fd.write(f"Collection mode: {self.mode}\n")
 
         def stream_reader():
             try:
@@ -527,6 +553,7 @@ class DesktopCycleRun:
                                 if rec.get("event_type") == "eta_bid_freeze" and rec.get("competitive"):
                                     self.eta_shadow_compared += 1
                                     self.eta_shadow_before_bid += bool(rec.get("eta_ready"))
+                                    self.eta_applied_bids += bool(rec.get("eta_applied"))
                                 if rec.get("event_type") == "eta_bid_forecast":
                                     eta_forecast_origins[rec.get("forecast_origin", "unknown")] += 1
                                     eta_coalesced_requests += rec.get("coalesced_requests", 0)
@@ -589,7 +616,7 @@ class DesktopCycleRun:
 
         wall_duration = self.end_time - self.start_time
         rtf = (self.sim_time_s / wall_duration) if wall_duration > 0 else 0.0
-        print(f"\n\n [Run {self.run_index} Summary] Status: {self.status} | Completed Tasks: {len(self.completed_tasks)}/{self.target_tasks} | Wall Time: {wall_duration:.1f}s | RTF: {rtf:.2f}x\n")
+        print(f"\n\n [Run {self.run_index} Summary: {self.mode}] Status: {self.status} | Completed Tasks: {len(self.completed_tasks)}/{self.target_tasks} | Wall Time: {wall_duration:.1f}s | RTF: {rtf:.2f}x\n")
         if env["SIH_ETA_ENABLED"] == "true":
             count = len(self.eta_model_errors)
             mae = f"{sum(self.eta_model_errors) / count:.1f} sim s" if count else "unavailable"
@@ -600,41 +627,68 @@ class DesktopCycleRun:
             print(f" ETA bid forecast work: {eta_forecast_origins['inference']} model calls, "
                   f"{eta_forecast_origins['exact_cache']} exact cache hits, "
                   f"{eta_coalesced_requests} superseded requests")
+        if self.mode == ML_SCORING:
+            print(f" ML changed {self.eta_applied_bids}/{self.eta_shadow_compared} competitive bids")
         return self.status == "PASSED"
 
 
-def main():
+def build_parser(repo_root: Path, *, mac_vm: bool = False) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Desktop Fleet Data Collection Runner (4 AMRs, 0.46 m/s Standard Speed)",
-        formatter_class=argparse.ArgumentDefaultsHelpFormatter
+        description="Collect fleet data. Default mode is the deterministic baseline with ML off.",
+        epilog=f"Default log root: {Path.home() / 'amr_ws/log/sih_data_collection'}. "
+               "Set SIH_DATA_LOG_DIR to choose a different directory.",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+        allow_abbrev=False,
     )
     parser.add_argument("-r", "--runs", type=int, default=1, help="Number of simulation work cycles / runs")
     parser.add_argument("-t", "--tasks", type=int, default=12, help="Target completed tasks per cycle")
     parser.add_argument("-s", "--speed", type=float, default=0.46, help="AMR path tracking speed m/s (default: 0.46 m/s physical_max)")
     parser.add_argument("-f", "--fleet-size", type=int, default=4, help="Fleet AMR count")
-    parser.add_argument("--seed", type=int, default=1000, help="Base random seed for Desktop")
+    parser.add_argument("--seed", type=int, default=1000, help="Base random seed. Run N uses SEED + N, starting at N=1.")
     parser.add_argument("--timeout", type=int, default=3600, help="Per-run timeout seconds")
-    parser.add_argument("--gui", action="store_true", default=False, help="Launch Gazebo with GUI enabled (default: headless)")
+    mode_options = parser.add_mutually_exclusive_group()
+    parser.set_defaults(mode=BASELINE, compare=False)
+    mode_options.add_argument(
+        "-ml", "--ml", dest="mode", action="store_const", const=ML_SCORING,
+        help="Use fresh ML ETA forecasts for a bounded adjustment to new competitive CBBA bids. "
+             "Use the original bid when no usable forecast is available.",
+    )
+    mode_options.add_argument(
+        "--ml-shadow", dest="mode", action="store_const", const=ML_SHADOW,
+        help="Record ML ETA forecasts while scoring all bids deterministically.",
+    )
+    if mac_vm:
+        mode_options.add_argument(
+            "--compare", action="store_true",
+            help="Run the deterministic baseline, then ML scoring. --runs applies to each mode "
+                 "and both use the same seeds and task target.",
+        )
+    parser.add_argument("--gui", action="store_true", help="Open the Gazebo GUI")
     parser.add_argument("-w", "--world", metavar="PATH", help="Gazebo world file to use instead of the default warehouse world")
     parser.add_argument("-rtf", "--rtf", type=float, metavar="FACTOR", help="Optional positive Gazebo real-time-factor cap; omitted keeps the historic unthrottled behavior")
     parser.add_argument("-dds", "--dds", action="store_true", default=False, help="Use DDS (Cyclone DDS) instead of default Zenoh (rmw_zenoh_cpp)")
-    repo_root = Path(__file__).resolve().parent.parent
     frontend_default = repo_root / "frontend"
-    if not (frontend_default / "user-guide.html").is_file():
+    if not (frontend_default / "index.html").is_file():
         frontend_default = Path.home() / "Fleet-Co-ordination" / "frontend"
     dashboard_options = parser.add_mutually_exclusive_group()
     dashboard_options.add_argument(
-        "--frontend", nargs="?", const=frontend_default, default=frontend_default,
+        "--frontend", nargs="?", const=frontend_default,
         type=Path, metavar="DIRECTORY",
-        help="Serve the Fleet dashboard on localhost:8766. Optionally specify a different frontend directory.",
+        help=f"Serve the Fleet dashboard on localhost:8766. Uses {frontend_default} if DIRECTORY is omitted.",
     )
     dashboard_options.add_argument(
         "--no-frontend", dest="frontend", action="store_const", const=None,
-        help="Run data collection with the dashboard disabled.",
+        help="Keep the dashboard disabled, as it is by default.",
     )
     parser.add_argument("-d", "--compile-dataset", action="store_true", help="Rebuild the complete desktop dataset from all saved desktop telemetry after the run")
     parser.add_argument("-o", "--output-csv", default=str(repo_root / "collected_datasets_desktop.csv"), help="Dataset output path used with -d")
     parser.add_argument("--inter-run-cooldown-s", type=float, default=0.0, help="Optional cooldown delay in seconds between consecutive benchmark runs for A/B testing")
+    return parser
+
+
+def main(*, mac_vm: bool = False):
+    repo_root = Path(__file__).resolve().parent.parent
+    parser = build_parser(repo_root, mac_vm=mac_vm)
     args = parser.parse_args()
 
     world_file = None
@@ -652,39 +706,51 @@ def main():
             parser.error(f"frontend index.html not found in {frontend_dir}. Use --frontend DIRECTORY or --no-frontend.")
 
     log_root = collection_log_root()
-    base_dir = log_root / f"desktop_data_collection_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}"
-    base_dir.mkdir(parents=True, exist_ok=True)
+    modes = (BASELINE, ML_SCORING) if args.compare else (args.mode,)
+    timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    comparison_id = f"compare_{timestamp}" if args.compare else None
+    total_runs = args.runs * len(modes)
 
     mw_mode = "Cyclone DDS (rmw_cyclonedds_cpp)" if args.dds else "Eclipse Zenoh (rmw_zenoh_cpp)"
     print(f"\n{C_BOLD}{C_GREEN}======================================================================{C_RESET}")
-    print(f"{C_BOLD}{C_GREEN}  SIH DESKTOP AUTOMATED DATA COLLECTION: {args.fleet_size} AMRs, {args.runs} RUN(S) × {args.tasks} TASKS  {C_RESET}")
-    print(f"{C_BOLD}{C_GREEN}  TARGET: {args.runs * args.tasks} DATASET TASKS @ {args.speed} m/s FOR ML CONGESTION MODEL  {C_RESET}")
+    print(f"{C_BOLD}{C_GREEN}  SIH AUTOMATED DATA COLLECTION: {args.fleet_size} AMRs, {total_runs} RUN(S) × {args.tasks} TASKS  {C_RESET}")
+    print(f"{C_BOLD}{C_GREEN}  TARGET: {total_runs * args.tasks} DATASET TASKS @ {args.speed} m/s  {C_RESET}")
+    if comparison_id:
+        print(f"  MATCHED SEEDS: {args.seed + 1} through {args.seed + args.runs} in each batch | {comparison_id}")
     print(f"{C_BOLD}{C_GREEN}  MIDDLEWARE: {mw_mode}  {C_RESET}")
     print(f"{C_BOLD}{C_GREEN}======================================================================{C_RESET}\n")
 
-    telemetry_files = []
-    passed = 0
+    passed = dict.fromkeys(modes, 0)
 
     try:
-        for idx in range(1, args.runs + 1):
+        for run_number in range(total_runs):
+            batch_index, run_index = divmod(run_number, args.runs)
+            mode = modes[batch_index]
+            idx = run_index + 1
+            base_dir = log_root / f"desktop_data_collection_{timestamp}_{mode}"
+            if idx == 1:
+                print(f"\n{C_BOLD}Batch {batch_index + 1}/{len(modes)}: {mode} "
+                      f"({args.runs} runs × {args.tasks} tasks){C_RESET}", flush=True)
             run = DesktopCycleRun(
                 idx, args.runs, args.tasks, base_dir, args.timeout,
                 fleet_count=args.fleet_size, gui=args.gui, world_file=world_file,
-                target_rtf=args.rtf, use_dds=args.dds, frontend_dir=frontend_dir
+                target_rtf=args.rtf, use_dds=args.dds, frontend_dir=frontend_dir,
+                mode=mode, comparison_id=comparison_id,
             )
             success = run.execute(tracking_speed=args.speed, settle_s=3, seed=args.seed)
-            if run.telemetry_file.exists() and run.telemetry_file.stat().st_size > 0:
-                telemetry_files.append(str(run.telemetry_file))
             if success:
-                passed += 1
+                passed[mode] += 1
             if run.status == "ABORTED":
                 print(f"\n{C_YELLOW}Run {idx} was aborted. Halting remaining runs.{C_RESET}")
                 break
-            if idx < args.runs and args.inter_run_cooldown_s > 0:
-                print(f"\n{C_CYAN}⏳ Inter-run cooldown: waiting {args.inter_run_cooldown_s:.1f}s before run {idx + 1}...{C_RESET}")
+            if run_number + 1 < total_runs and args.inter_run_cooldown_s > 0:
+                print(f"\n{C_CYAN}⏳ Inter-run cooldown: waiting {args.inter_run_cooldown_s:.1f}s before the next run...{C_RESET}")
                 time.sleep(args.inter_run_cooldown_s)
     except KeyboardInterrupt:
         print(f"\n{C_YELLOW}Interrupted by user. Halting simulation runs.{C_RESET}")
+
+    for mode, completed_runs in passed.items():
+        print(f"\n{C_GREEN}{mode}: {completed_runs}/{args.runs} runs completed.{C_RESET}")
 
     if args.compile_dataset:
         telemetry_pattern = str(log_root / "desktop_data_collection_*" / "**" / "fleet_telemetry.jsonl")
@@ -699,8 +765,6 @@ def main():
                 print(f"\n{C_BOLD}{C_GREEN}✔ Desktop dataset rebuilt from all saved logs: {output_csv}{C_RESET}\n")
             elif result.returncode != 0:
                 print(f"\n{C_RED}Dataset compilation failed with exit code {result.returncode}.{C_RESET}\n")
-    else:
-        print(f"\n{C_GREEN}✔ Desktop Data Collection Finished: {passed}/{args.runs} runs completed. Use -d to rebuild the full desktop dataset.{C_RESET}\n")
 
 
 if __name__ == "__main__":

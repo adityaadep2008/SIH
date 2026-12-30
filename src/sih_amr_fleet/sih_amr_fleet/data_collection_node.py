@@ -108,6 +108,10 @@ class DataCollectionNode(Node):
                                   'one-hertz correlated control-stage snapshot; ros_log records '
                                   'every warning, error, and fatal emitted through /rosout.'),
             }
+            if collection_mode := os.environ.get('SIH_COLLECTION_MODE'):
+                manifest['collection_mode'] = collection_mode
+            if comparison_id := os.environ.get('SIH_COMPARISON_ID'):
+                manifest['comparison_id'] = comparison_id
             self.write_record(manifest)
             self.get_logger().info(f'DataCollectionNode logging to {self.output_file}')
             self.start_epoch = time.time()

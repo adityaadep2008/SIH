@@ -241,6 +241,8 @@ Observations have a TTL and require re-observation, so a moved pallet does not b
 
 ## 12. Edge AI and vision
 
+The current `final_v1` model forecasts ETA through a local isolated worker. `--ml-shadow` records its forecasts with deterministic bids. `-ml` optionally adjusts newly frozen CBBA travel bids with a capped positive delay. Deterministic allocation without ETA remains the default. The runtime event schema and first scoring pilot are in the [ETA integration plan](ML_ETA_INTEGRATION_PLAN.md) and [current guide](CURRENT_IMPLEMENTATION_GUIDE.md#12-arm64-ml-scoring-pilot).
+
 ### ML: congestion and ETA regression
 
 The ML model predicts a number: likely travel time for a route/task. It uses the team’s own Gazebo fleet logs, not a generic public “fleet congestion” dataset. Example features include static path length, nearby robot count, queue length, recent corridor travel time, blockage count, task load, and optional peer freshness. The target is actual travel time.
@@ -252,7 +254,7 @@ Recommended progression:
 3. Linear regression, random forest, or gradient-boosted trees.
 4. Optional tiny neural network exported to ONNX.
 
-The model publishes a small `RouteCostEstimate` containing route ID, predicted travel time, confidence, model version, and fallback flag. It contributes only a soft WHCA*/CBBA cost. If missing, stale, or low-confidence, use static travel time.
+The original research design proposed a `RouteCostEstimate` for route and auction costs. The deployed experiment uses candidate ETA records for CBBA scoring and retains the original bid for unavailable or stale predictions.
 
 Use split-by-run train/validation/test data to avoid leakage. Start with a few hundred route examples from controlled seeds and measure MAE/RMSE, latency, and ablation improvement.
 

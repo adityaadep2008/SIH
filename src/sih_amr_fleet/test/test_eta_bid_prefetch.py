@@ -3,7 +3,9 @@
 from concurrent.futures import Future
 from types import SimpleNamespace
 
-from sih_amr_fleet.eta_bid_prefetch import BidEtaCache, BidForecastQueue, forecast_window
+import pytest
+
+from sih_amr_fleet.eta_bid_prefetch import BidEtaCache, BidForecastQueue, forecast_window, task_identity
 
 
 def request(cache, at, key='task:20:0'):
@@ -204,6 +206,7 @@ def test_cbba_eta_freeze_counts_only_new_open_auction_bids(monkeypatch):
 
     monkeypatch.setenv('SIH_ETA_ENABLED', 'true')
     monkeypatch.setenv('SIH_ETA_BID_SHADOW', 'true')
+    monkeypatch.setenv('SIH_ETA_BID_SCORING', 'false')
     if not rclpy.ok():
         rclpy.init()
     node = CbbaNode()
@@ -235,5 +238,84 @@ def test_cbba_eta_freeze_counts_only_new_open_auction_bids(monkeypatch):
 
         node.run_round()
         assert len(records) == 1
+    finally:
+        node.destroy_node()
+
+
+@pytest.mark.parametrize(('scoring', 'travel', 'forecast_age', 'busy', 'expected', 'reason'), [
+    (False, 100., 0., False, 90., None),
+    (True, 100., 0., False, 100., 'delay_applied'),
+    (True, 500., 0., False, 520., 'delay_applied'),
+    (True, 100., 2., False, 90., 'snapshot_expired'),
+    (True, 100., 0., True, 1090., 'ineligible_for_scoring'),
+    (True, 1009.99999, 0., False, 1000., 'noncompetitive_baseline'),
+    (True, 1009., 0., False, 999., 'would_cross_busy_floor'),
+])
+def test_cbba_eta_scoring_at_bid_freeze(monkeypatch, scoring, travel, forecast_age, busy, expected, reason):
+    import rclpy
+    from geometry_msgs.msg import Pose2D
+    from sih_amr_interfaces.msg import Task, TaskConsensus
+
+    from sih_amr_fleet.cbba_node import CbbaNode
+
+    monkeypatch.setenv('SIH_ETA_ENABLED', 'true')
+    monkeypatch.setenv('SIH_ETA_BID_SHADOW', 'true')
+    monkeypatch.setenv('SIH_ETA_BID_SCORING', str(scoring).lower())
+    if not rclpy.ok():
+        rclpy.init()
+    node = CbbaNode()
+    try:
+        node.pose = Pose2D()
+        now = node.get_clock().now().nanoseconds / 1e9
+        monkeypatch.setattr('sih_amr_fleet.cbba_node.now_seconds', lambda _node: now)
+        task = Task(task_id='open', priority=100, pickup_wait_s=2., dropoff_wait_s=3.)
+        task.expires_at.sec = int(now) + 60
+        node.tasks[task.task_id] = task
+        if busy:
+            node.busy_robots[node.robot_id] = ('other', now)
+        monkeypatch.setattr(node, 'nominal_travel_time', lambda _task: travel)
+        packets, records = [], []
+        monkeypatch.setattr(node, 'publish_eta_event', lambda _pub, record: records.append(record))
+        monkeypatch.setattr(node, 'publish_consensus', packets.append)
+
+        snapshot = now - forecast_age
+        eta = request(node.eta_bid_cache, snapshot, task_identity(task))
+        node.eta_bid_cache.receive({
+            **eta, 'feature_version': 'final_v1_bid_live_proxy_2',
+            'model_version': 'final_v1', 'prediction_status': 'model',
+            'predicted_travel_time_s': travel + 100.,
+        }, snapshot)
+        node.run_round()
+
+        assert packets[-1].event == TaskConsensus.BID
+        assert packets[-1].winning_bid == expected
+        assert len(records) == 1
+        assert records[0]['eta_scoring_reason' if scoring else 'eta_reason'] == (
+            reason if scoring else 'fresh_forecast_received'
+        )
+        assert records[0]['eta_applied'] is (reason == 'delay_applied')
+        if reason == 'delay_applied':
+            assert records[0]['eta_reference_duration_s'] == travel + 5.
+            assert records[0]['baseline_bid_score'] == travel - 10.
+            assert records[0]['bid_score'] == expected
+
+        # A new forecast arriving after the bid froze can never revise it.
+        if scoring and not busy and expected < 1000.:
+            now += 0.8
+            latest = request(node.eta_bid_cache, now, task_identity(task))
+            node.eta_bid_cache.receive({
+                **latest, 'feature_version': 'final_v1_bid_live_proxy_2',
+                'model_version': 'final_v1', 'prediction_status': 'model',
+                'predicted_travel_time_s': 1.,
+            }, now)
+            node.run_round()
+            assert packets[-1].winning_bid == expected
+            assert len(records) == 1
+        elif busy:
+            # A legitimate busy-to-idle recompute can use the still-fresh forecast.
+            node.busy_robots.clear()
+            node.run_round()
+            assert packets[-1].winning_bid == 100.
+            assert records[-1]['eta_applied']
     finally:
         node.destroy_node()

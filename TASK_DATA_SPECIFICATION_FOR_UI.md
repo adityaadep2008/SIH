@@ -148,6 +148,8 @@ As the fleet works, the task transitions through the following statuses:
 
 ## 5. 📡 Data Ingestion Endpoints (How Frontend Receives It)
 
+Pass `--frontend` to the desktop or Mac VMware collector to serve the dashboard at `http://localhost:8766` and its WebSocket stream at `ws://localhost:8765`. The HTTP telemetry snapshot is at `/fleet/dashboard_telemetry`. Use `--frontend DIRECTORY` to serve a different frontend tree. The ingestion payloads below illustrate rendering and test data. For bid and ETA analysis, use the recorded JSONL events described in the [operator guide](CURRENT_IMPLEMENTATION_GUIDE.md#71-desktop-data-collection-and-telemetry).
+
 ### Option A: WebSocket / Telemetry Bridge JSON (`/fleet/dashboard_telemetry`)
 If the frontend connects via WebSocket to the dashboard bridge, it receives:
 ```json

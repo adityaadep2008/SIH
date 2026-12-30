@@ -2,13 +2,15 @@
 
 This repository is the decentralized ROS 2 Jazzy multi-AMR fleet overlay for the custom Gazebo Harmonic warehouse at `~/amr_ws/src/warehouse_world_custom`.
 
-- **Primary Communication**: Eclipse Zenoh (`rmw_zenoh_cpp`) with centralized localhost router daemon (`rmw_zenohd`), eliminating $O(N^2)$ discovery storms and cutting framing overhead by ~75%.
-- **Deterministic Backup**: Cyclone DDS (`rmw_cyclonedds_cpp`), fully preserved and selectable via `--dds`.
+- **Primary communication** uses Eclipse Zenoh (`rmw_zenoh_cpp`) and a localhost router (`rmw_zenohd`).
+- **Alternative middleware** is Cyclone DDS (`rmw_cyclonedds_cpp`), selectable via `--dds`. The task-scoring mode is independent of middleware.
 - **Coordination & Planning**: Conflict-Oriented Windowed Hierarchical Cooperative A* (CO-WHCA*) with dynamic conflict resolvability, CBBA consensus, Ricart-Agrawala corridor mutex, and reciprocal ORCA velocity obstacles.
 
-## Current Verified Baseline
+## Recorded Validation
 
-The fleet baseline has achieved verified end-to-end task completion with 100% mission success across sustained multi-AMR runs. Gazebo operates as a high-fidelity kinematic LiDAR renderer that closely tracks the AMRs' internally estimated map positions, decoupling heavy wheel-contact physics while preserving realistic ray-traced sensing, dynamic obstacle detection, and strict safety validation.
+On 2026-12-30, the ARM64 VMware pilot recorded one complete deterministic run and two complete experimental ML scoring runs of 25 tasks each. ML changed bids in both scoring runs, including a verified change in the winning candidate in the second run. One completed baseline and scoring run share seed 1001. See the [pilot measurements and scope](CURRENT_IMPLEMENTATION_GUIDE.md#12-arm64-ml-scoring-pilot).
+
+The desktop simulation uses the kinematic carrier to update Gazebo poses and Gazebo to provide LiDAR. The AMD64 benchmark below predates the ARM64 migration and the ML scoring experiment.
 
 ### End-to-End Validation Results (40/40 Tasks Complete)
 
@@ -97,6 +99,10 @@ The fleet completed two consecutive 20-task end-to-end benchmark runs (40 comple
 
 ## One-Time Build & Setup
 
+Place the SIH checkout in `~/amr_ws/src/SIH` and extract the separate warehouse companion as `~/amr_ws/src/warehouse_world_custom`. The default world is `worlds/small_warehouse/warehouse_clean.sdf` inside that companion. Keep its `models/` directory alongside `worlds/` and see [Warehouse assets and transfer](CURRENT_IMPLEMENTATION_GUIDE.md#warehouse-assets-and-transfer) for the standalone Gazebo command.
+
+Use Ubuntu 24.04 with ROS 2 Jazzy, Gazebo Harmonic, the ROS–Gazebo bridge, and the desired RMW package. Install the declared ROS dependencies with rosdep on a new machine, then build the two SIH packages:
+
 ```bash
 source /opt/ros/jazzy/setup.bash
 cd ~/amr_ws
@@ -104,7 +110,7 @@ colcon build --symlink-install --packages-select sih_amr_interfaces sih_amr_flee
 source install/setup.bash
 ```
 
-Create a local pose file from the tracked, verified example:
+For a new workspace, create a local pose file from the tracked example. Keep the existing file on a calibrated workspace.
 
 ```bash
 mkdir -p ~/.config
@@ -118,8 +124,9 @@ Defaults place robots 1–4 on charging pads 1–4 respectively along the south-
 
 ## Running the Fleet
 
-### 1. Automated Benchmark & Data Collection (Default: Zenoh)
-To run automated work cycles with live terminal progress, real-time metrics, and automatic CSV/JSONL dataset export at the 0.46 m/s standard speed:
+### 1. Automated Benchmark and Data Collection
+
+The desktop and Mac VMware runners default to four AMRs, 0.46 m/s, one 12-task run, deterministic scoring, and Zenoh. The frontend and Gazebo GUI are opt-in via `--frontend [DIRECTORY]` and `--gui`. The Mac VMware runner sets `SIH_NVIDIA_OFFLOAD=0`.
 
 ```bash
 # Runs with Eclipse Zenoh (rmw_zenoh_cpp) by default:
@@ -128,9 +135,18 @@ python3 ~/amr_ws/src/SIH/scripts/run_desktop_data_collection.py -r 2 -t 20
 # Run with Cyclone DDS backup using the --dds flag:
 python3 ~/amr_ws/src/SIH/scripts/run_desktop_data_collection.py --dds -r 2 -t 20
 
+# Observe ETA forecasts with deterministic bids:
+python3 ~/amr_ws/src/SIH/scripts/run_mac_vm_data_collection.py --ml-shadow
+
+# Run six baseline and six ML scoring cycles on matching seeds:
+python3 ~/amr_ws/src/SIH/scripts/run_mac_vm_data_collection.py \
+  --compare --runs 6 --tasks 25 --timeout 14400
+
 # Laptop collection:
 python3 ~/amr_ws/src/SIH/scripts/run_laptop_data_collection.py -r 2 -t 20
 ```
+
+`-ml` or `--ml` enables experimental scoring. The runner writes JSONL and text logs under `~/amr_ws/log/sih_data_collection/` by default. Use `--help` for the full CLI and `--compile-dataset` to rebuild the desktop CSV from saved telemetry. See [run modes and log fields](CURRENT_IMPLEMENTATION_GUIDE.md#71-desktop-data-collection-and-telemetry).
 
 ### 2. Full Multi-AMR Baseline Launcher
 To start Gazebo, the 50 Hz kinematic carrier backend, four AMRs, all decentralized fleet nodes, random tasks, and passive telemetry in a single session:
@@ -203,6 +219,7 @@ SIH/
 ├── scripts/
 │   ├── env_zenoh.sh                   # Zenoh shell environment activator
 │   ├── run_desktop_data_collection.py # Automated multi-cycle data collector (Zenoh default, --dds backup)
+│   ├── run_mac_vm_data_collection.py  # VMware graphics profile and matched baseline/ML comparison
 │   ├── run_laptop_data_collection.py  # Laptop automated data collector (Zenoh default, --dds backup)
 │   ├── run_baseline_random_fleet.sh   # Full baseline launcher
 │   ├── launch_fleet_amrs.sh           # Core launch & spawn orchestrator (rmw_zenohd lifecycle)

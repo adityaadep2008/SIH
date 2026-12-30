@@ -1,20 +1,20 @@
 # Integrating the SIH fleet ETA model
 
-## Decision
+## Current deployment
 
-Integrate ETA as an **optional, read-only prediction** for the dashboard and telemetry. First reproduce the supplied model offline, then train a model on features that are available when the fleet requests an ETA. Ship the new model in shadow mode before displaying its output. The release in this plan leaves task assignment, route selection, motion, and safety commands under the existing fleet controllers.
+The desktop and Mac VMware runners start in deterministic baseline mode with ETA disabled. `--ml-shadow` runs the ETA observers and records what the model would have provided at bid freeze. `-ml` enables bounded experimental CBBA scoring. On the Mac VM, `--compare` runs baseline and scoring batches on matching seeds. See the [runner guide](CURRENT_IMPLEMENTATION_GUIDE.md#71-desktop-data-collection-and-telemetry) and [ARM64 pilot](CURRENT_IMPLEMENTATION_GUIDE.md#12-arm64-ml-scoring-pilot).
 
-The existing [ML and DL plan](ML_DL_Dataset_and_Start_Plan.md) describes the research goals. The [current implementation guide](CURRENT_IMPLEMENTATION_GUIDE.md) describes the fleet and the ARM64 runtime.
+The runtime uses the supplied `final_v1` LightGBM artifact in an isolated CPU worker and explicitly labels the live features as proxies. WHCA*, reservations, corridor locking, ORCA, and safety remain deterministic. The remaining sections retain the model provenance and point-in-time retraining plan.
 
 ## Initial baseline implementation
 
-The desktop runner enables the original `final_v1` model for ETA observation. Launch with the usual command:
+Use `--ml-shadow` to enable the original `final_v1` model for ETA observation. For example, on the Mac VM:
 
 ```bash
-SIH_NVIDIA_OFFLOAD=0 python3 ~/amr_ws/src/SIH/scripts/run_desktop_data_collection.py --gui
+python3 ~/amr_ws/src/SIH/scripts/run_mac_vm_data_collection.py --ml-shadow
 ```
 
-The usual run directory contains `fleet_telemetry.jsonl`. It records `eta_prediction`, `eta_outcome`, and `eta_run_summary`. The terminal dashboard shows cumulative model MAE as completed attempts are scored. Each prediction records the feature version and values, the model or baseline source, and the empirical bounds when the model returns a valid result. Completed outcomes record the actual simulation duration and signed and absolute error. The summary separates model results and baseline results and reports interval coverage. Use `SIH_ETA_ENABLED=false` to switch off ETA observation.
+The usual run directory contains `fleet_telemetry.jsonl`. It records `eta_prediction`, `eta_outcome`, and `eta_run_summary`. The terminal dashboard shows cumulative model MAE as completed attempts are scored. Each prediction records the feature version and values, the model or baseline source, and the empirical bounds when the model returns a valid result. Completed outcomes record the actual simulation duration and signed and absolute error. The summary separates model results and baseline results and reports interval coverage. The deterministic baseline is the default with no mode flag. Use `-ml` for the experimental scoring mode described in the [current implementation guide](CURRENT_IMPLEMENTATION_GUIDE.md#71-desktop-data-collection-and-telemetry).
 
 The implemented `final_v1_live_proxy_1` adapter gives the fitted model the original five fields. Its distance is the exporter's static pickup-to-dropoff geometry approximation. Its two traffic inputs use corridor messages received in the 10 simulation seconds preceding start. These proxies have different distributions from the completed-task training aggregates. The baseline uses the same static pickup-to-dropoff distance divided by configured speed. Treat both as initial comparisons against the full task duration. Compare model and baseline on the same completed attempts using `baseline_mae_on_model_scored_s`.
 
@@ -36,7 +36,7 @@ The five handoff files were extracted from `~/Archive 2.zip` into `~/amr_ws/migr
 
 Reported results are **17.03 s MAE**, **62.91 s RMSE**, **45.84 s P95 absolute error**, and **0.9646 R²** on a partition previously used for diagnostics. The reported ±33.79 s margin is an empirical residual summary. Its coverage on a new run is unknown. SIH's local combined CSV contains **16,102 rows across 775 run IDs**, matching the sum of the reported training and test counts. That match is a provenance clue. Confirm the training CSV digest and the split membership before treating any local historical rows as unseen. The local CSV has 16,100 four-AMR rows and two one-AMR rows, all at 0.46 m/s.
 
-## Why the current model stays offline
+## Training-to-runtime feature gaps
 
 The handoff flagged feature timing as unknown. The current [SIH dataset exporter](scripts/generate_ml_dataset.py) confirms the issue for rows generated with its implementation.
 
@@ -60,7 +60,7 @@ The exporter also accepts `DROPOFF_WAIT` as an ending and may associate an initi
 - **Fallback:** if congestion data or the model is unavailable and both static route legs are valid, use `(leg1_m + leg2_m) / configured_nominal_speed + pickup_dwell_s + dropoff_dwell_s` when the dwell durations are available. Label it a baseline estimate and omit a model interval. When the distance or task identity cannot be determined, report ETA unavailable.
 - **Output:** include `predicted_duration_s`, optional `estimated_finish_sim_s`, optional interval, `prediction_status` (`model`, `baseline`, or `unavailable`), reason code, prediction time, attempt key, model version, and feature schema version. An interval needs its own versioned calibration. At display time the remaining value can count down against simulation time until completion or reassignment.
 
-## Where to connect it
+## Original adapter design
 
 ```text
 Live ROS 2 subscriptions or recorded JSONL
@@ -87,62 +87,40 @@ Live ROS 2 subscriptions or recorded JSONL
 | 3. Offline evaluation | ML and integration compare methods on untouched runs and separately on fresh ARM64 VMware runs. Report MAE, RMSE, median and P90/P95 absolute error, bias for long tasks, fallback coverage, and interval coverage and width. Break results out by layout, congestion, and run profile. | Proposed gate for team approval: at least 10% lower holdout MAE than the strongest baseline, no worse P90 absolute error, and no material regression on congested or ARM64 runs. Estimate uncertainty by grouping by run. Publish coverage and missed/failed task counts alongside completed-task metrics. |
 | 4. Shadow and display | Integration adds a disabled-by-default sidecar, then a telemetry-only mode and a display mode. The operator runs the normal desktop workflow. Frontend adds ETA presentation after the shadow comparison passes. | On the VM, aim for warm end-to-end worker p95 under 50 ms and a proposed 100 ms response deadline. Measure these under the GUI workload. Verify a failed, slow, stale, or disabled model leaves the fleet and dashboard usable. Compare matching-seed runs with ETA off/on for task progress, coordinator responsiveness, safety events, and simulator overhead. The release can roll back by disabling the sidecar and hiding the field. |
 
-LightGBM 4.7.0 publishes a Linux ARM64 wheel. PyPI also lists CPython 3.12 ARM64 wheels for the pinned NumPy, pandas and scikit-learn releases, plus a platform-independent joblib wheel. The VM currently has system NumPy 1.26.4, so keep the model pins and their transitive dependencies out of the ROS interpreter. The full dependency resolution and artifact loading remain to be tested. [LightGBM](https://pypi.org/project/lightgbm/4.7.0/#files) · [NumPy](https://pypi.org/project/numpy/2.4.4/#files) · [pandas](https://pypi.org/project/pandas/3.0.2/#files) · [scikit-learn](https://pypi.org/project/scikit-learn/1.8.0/#files) · [joblib](https://pypi.org/project/joblib/1.5.3/#files)
+LightGBM 4.7.0 publishes a Linux ARM64 wheel. PyPI also lists CPython 3.12 ARM64 wheels for the pinned NumPy, pandas and scikit-learn releases, plus a platform-independent joblib wheel. The VM currently has system NumPy 1.26.4, so keep the model pins and their transitive dependencies out of the ROS interpreter. The isolated ARM64 worker has loaded the supplied artifact and produced predictions in operator runs. The complete reproducible dependency lock remains a provenance task. [LightGBM](https://pypi.org/project/lightgbm/4.7.0/#files) · [NumPy](https://pypi.org/project/numpy/2.4.4/#files) · [pandas](https://pypi.org/project/pandas/3.0.2/#files) · [scikit-learn](https://pypi.org/project/scikit-learn/1.8.0/#files) · [joblib](https://pypi.org/project/joblib/1.5.3/#files)
 
 Treat the joblib artifact as executable input at load time. Confirm its source and checksum, then load with the original dependency versions in an isolated environment without credentials or unnecessary network access. The version and architecture checks alone do not establish prediction parity. [scikit-learn model persistence](https://scikit-learn.org/stable/model_persistence.html)
 
-## First implementation slice after approval
+## Point-in-time dataset work
 
 1. Obtain the training recipe, split manifest, and golden vectors from the ML teammate. Keep the delivered artifact as an offline reference.
 2. Write a static-route baseline and a replay harness over the existing logs. Add a point-in-time snapshot fixture from the 12-task ARM64 run and tests for late events, label matching, and fallback.
 3. Produce a versioned dataset from replayable run archives and report what fraction can be reconstructed with adequate timestamps and identity. Record new runs only where the older logs lack the necessary evidence.
-4. Retrain, compare with the frozen baselines, and move to the shadow adapter only after the point-in-time evaluation passes.
+4. Retrain, compare with the frozen baselines, and evaluate the new artifact in shadow mode before considering it for scoring.
 
-This review inspected the extracted files, project sources, CSVs and recorded telemetry. No pickle was deserialized, no ML packages were installed, and no simulation was started.
+The original offline review inspected extracted files, sources, CSVs, and telemetry before the later ARM64 runtime validation.
 
-## Pre-bid ETA shadow mode
+## Pre-bid ETA runtime
 
-The desktop runner enables shadow collection by default. The launch command above also runs the shadow observer. Set `SIH_ETA_BID_SHADOW=false` to disable pre-bid collection while keeping task-start ETA monitoring.
+Each CBBA bidder requests forecasts for its active and imminent candidates. The recorder builds a `final_v1_bid_live_proxy_2` vector using the candidate's approach to pickup and a pickup-to-dropoff distance proxy. Its traffic features use already received corridor events in the trailing ten simulation seconds. Inference is asynchronous with a bounded queue, expiry, and an exact feature-vector cache. The bidder validates task identity, robot and session, model and schema, and the age of both the snapshot and source pose. The maximum age is one simulation second. A late result stays out of a frozen bid.
 
-The recorder takes one shared snapshot per task announcement and submits a model input for each expected robot with a fresh, valid pose. In the shadow adapter, the candidate's straight-line approach to pickup is added to the pickup-to-dropoff distance proxy. Both congestion fields use only messages already received in the trailing 10 simulation seconds. The log marks a quiet window as `no_events_observed`. The features are tagged `final_v1_bid_live_proxy_1` and `training_feature_parity=false`.
-
-| Record in `fleet_telemetry.jsonl` | Evidence |
+| Telemetry record | Purpose |
 |---|---|
-| `eta_shadow_prediction` | Candidate, source task identity, cutoff, five input values, pose timing, corridor evidence, and the model's ETA and empirical bounds or an unavailable reason. |
-| `eta_shadow_first_bid` | First BID observed for a task, robot, bidder session, and auction epoch, including the bidder's ROS source stamp and the observer's receive time. |
-| `eta_shadow_bid_comparison` | Whether the forecast was ready before the BID in simulation time, arrived after it, fell on an unresolved same tick, or was unavailable. The observer records `received_at_bidder_verified=false`. |
-| `eta_shadow_summary` | Run totals for candidates, usable forecasts, first observed bids, and timing classes. |
+| `eta_bid_forecast` | Model inputs and provenance, ETA or failure reason, feature schema, model version, and whether a worker call or cache hit produced the result. |
+| `eta_bid_freeze` | Candidate identity, bidder receipt and freeze timing, competitive eligibility, readiness, final score, and scoring or fallback reason. |
+| `eta_prediction` / `eta_outcome` | Task-start estimate and actual duration for the matching executing attempt. Evaluate these separately from pre-bid readiness. |
 
-The desktop summary shows the number of predictions ready before the first observed BID in simulation time. A timestamp comparison at the recorder does not prove that the bidding node received a forecast. This mode never sends ETA to the bidders.
+## Experimental CBBA scoring
 
-## Proposed CBBA scoring experiment
-
-### Pre-bid availability audit
-
-The intended order is candidate snapshot → handoff inference → candidate cost → CBBA BID. Key each forecast by task-source session and sequence, task ID, candidate robot, and auction identity. Build one immutable input row for each expected robot from a shared snapshot cutoff. Record source and receive timestamps for the inputs, inference completion time, candidate receive time, and the actual first-BID freeze time. Use the supplied `inference.py` with its verified `final_eta_pipeline.pkl` and record the point estimate and empirical interval. CBBA continues to select the winner using its bid and claim protocol.
-
-In ARM64 run `run_1798197723`, the central recorder saw 64 first BID events across 16 tasks. Before its corresponding BID observation it had task geometry for 64/64, a valid candidate pose within one simulation second for 61/64, and at least one corridor message in the preceding 10 simulation seconds for 12/64. Existing logs use the recorder's receive timestamps rather than each bidder's receive time. A quiet 10-second interval can reflect an idle corridor or incomplete history. Those records do not establish locally synchronized corridor state. On the first task, two robots logged their first BID 3.8 ms and 7.9 ms after receiving the task. A worker that starts inference at announcement can therefore miss the first bid.
-
-For training rows produced by the inspected exporter, the exact `corridor_occupancy_ratio` and `reservation_pressure` are unavailable at T0. They depend on an interval ending after task execution; occupancy uses the completion duration itself. Verify whether the teammate actually trained on that exporter revision. The live histories can produce explicitly versioned proxies, such as trailing occupancy reconstructed from protected-corridor state and request pressure over the same window. Sparse or stale history must be distinguishable from a measured zero. Start and goal zones can use the existing pickup and dropoff classification. Validate the static distance definition against training as well: the exporter may use a later route and the fallback uses pickup-to-dropoff geometry, which is the same for all candidates of a task. A candidate-specific robot-to-pickup route component changes that feature definition and needs a separate proxy version or retraining.
-
-### Shadow before scoring
-
-1. Collect pre-bid snapshots and forecasts for every candidate. Compare candidate input rows as well as scores. If all candidates have the same usable inputs, identical ETAs are expected and the experiment has little allocation value. Do not fabricate a difference from robot ID.
-2. Check coverage per candidate and per task, feature freshness and range, dropped or late forecasts, and whether the candidate received its prediction before the first BID froze. Backfill actual duration only for the winner's matching completed attempt. There is no observed counterfactual duration for the losing candidates.
-3. Start by logging this in the normal desktop run as a shadow exercise. An ETA that arrives late can be reported for coverage and must not be applied to a frozen bid. Exact feature parity or explicit approval of versioned proxies is a prerequisite to letting ETA influence bids.
-4. If an ETA must influence every candidate's first bid, schedule the snapshot and inference before the task is made available for bidding. This requires a bounded task-admission step with a separate timing and failure review. The default-off experiment below leaves normal auction timing in place and uses the baseline when an ETA misses the deadline.
-
-### Default-off scoring experiment
-
-After approval and the feature and timing checks, the proposed `SIH_ETA_CBBA_ENABLED=true` mode would add a capped travel-cost adjustment immediately before the existing priority discount and busy adjustment:
+The worker runs in both ML modes. Scoring mode alone uses fresh forecasts at the first local freeze of an eligible competitive bid. It computes the adjustment before the existing priority discount:
 
 ```text
-baseline_travel_s = existing CBBA map distance / nominal speed
-delay_s = max(0, model_eta_s - model_features_static_distance_s)
-adjustment_s = min(0.10 × delay_s, 0.10 × baseline_travel_s, 30 s)
-bid_travel_s = baseline_travel_s + adjustment_s
+nominal_travel_s = existing CBBA two-leg static-map travel time
+reference_s = nominal_travel_s + planned pickup dwell + planned dropoff dwell
+delay_s = min(max(0, model_eta_s - reference_s), 0.10 × nominal_travel_s, 30)
+bid = existing priority adjustment applied to nominal_travel_s + delay_s
 ```
 
-Use an estimate only when its candidate, task identity, schema, timestamp, and value are valid before the first bid freezes. Otherwise the adjustment is zero. Preserve BID/CLAIM, quorum, tie-breaking, busy penalties, routing, and safety. Log the original bid cost, estimate, bounds, adjustment, resulting cost, and reason in the desktop telemetry.
+Missing, stale, or invalid forecasts and unknown planned dwell use the original bid. An adjustment that would cross the wire-format busy threshold is discarded. Retransmissions reuse the frozen score. `eta_applied=true` marks an actual change in the published float32 score. The scoring policy is experimental because the live proxies differ from the training features and the historical label exporter can accept dropoff-wait observations.
 
-Unit tests would cover after-T0 events, quiet versus missing corridor data, cap arithmetic, identity and expiry, late arrival, disabled mode, and fallback. An operator-run paired comparison on matching seeds would report coverage, winner changes, makespan, task outcomes, and safety events. One flag switch returns the original scoring path.
+The first two 25-task scoring runs logged 36/58 and 51/65 fresh competitive freezes, with 20 and 38 changed bids. There was one completed matching baseline. Use the [correction and rollout plan](ML_ETA_CORRECTION_PLAN.md) to assess coverage, prediction error, and fleet outcomes separately.
