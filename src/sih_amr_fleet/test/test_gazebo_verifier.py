@@ -1,6 +1,8 @@
 """Unit tests for Gazebo pose verifier and carrier forensic observability."""
 
 import math
+import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -11,7 +13,55 @@ scripts_dir = Path(__file__).resolve().parent.parent.parent.parent / "scripts"
 if str(scripts_dir) not in sys.path:
     sys.path.insert(0, str(scripts_dir))
 
-from verify_gazebo_pose import check_pose_tolerance, verify_pose, wrap_angle
+from verify_gazebo_pose import check_pose_tolerance, main, verify_pose, wrap_angle
+
+
+@pytest.mark.parametrize(
+    ("worker_results", "exit_code", "confirmed_passes"),
+    [
+        ([(0, "[GAZEBO POSE OK]")], 0, 1),
+        ([(1, "[GAZEBO POSE MISMATCH]")], 1, 0),
+        ([(1, "[GAZEBO POSE TIMEOUT]")], 1, 0),
+        ([(-signal.SIGABRT, "[GAZEBO POSE OK]"), (0, "[GAZEBO POSE OK]")], 0, 1),
+        ([(-signal.SIGABRT, "[GAZEBO POSE OK]"), (1, "[GAZEBO POSE MISMATCH]")], 1, 0),
+        ([(-signal.SIGABRT, "[GAZEBO POSE OK]")] * 2, 128 + signal.SIGABRT, 0),
+        ([(-signal.SIGTERM, "[GAZEBO POSE OK]")], 128 + signal.SIGTERM, 0),
+    ],
+)
+def test_verifier_cli_retries_only_worker_abort(monkeypatch, capsys, worker_results, exit_code, confirmed_passes):
+    args = ["--robot", "robot_3", "--expected-x", "0.75", "--expected-y", "-29.55",
+            "--expected-yaw", "1.5708", "--tol-xy", "0.45", "--timeout", "15"]
+    commands = []
+    pending = iter(worker_results)
+
+    def run_worker(command, **kwargs):
+        commands.append(command)
+        code, message = next(pending)
+        return subprocess.CompletedProcess(command, code, stdout=message + "\n", stderr="")
+
+    monkeypatch.setattr("verify_gazebo_pose.subprocess.run", run_worker)
+    assert main(args) == exit_code
+    assert len(commands) == len(worker_results)
+    for command in commands:
+        assert Path(command[1]) == scripts_dir / "verify_gazebo_pose.py"
+        assert command[2:] == ["--pose-worker", *args]
+    stdout, stderr = capsys.readouterr()
+    aborts = sum(code == -signal.SIGABRT for code, _ in worker_results)
+    assert stdout.count("[GAZEBO POSE OK]") == confirmed_passes
+    assert stdout.count("[GAZEBO POSE SAMPLE BEFORE ABORT]") == aborts
+    assert stderr.count("Retrying once") == bool(aborts)
+    assert ("retry also exited on SIGABRT" in stderr) == (aborts == 2)
+
+
+def test_verifier_worker_evaluates_pose_with_requested_tolerances(monkeypatch):
+    verify = MagicMock(return_value=0)
+    monkeypatch.setattr("verify_gazebo_pose.verify_pose", verify)
+    assert main(["--pose-worker", "--robot", "robot_3", "--expected-x", "0.75",
+                 "--expected-y", "-29.55", "--expected-yaw", "1.5708",
+                 "--tol-xy", "0.45", "--tol-yaw", "0.75", "--timeout", "15"]) == 0
+    verify.assert_called_once_with(robot_name="robot_3", expected_x=0.75, expected_y=-29.55,
+                                   expected_yaw=1.5708, expected_z=0.03, timeout=15.0,
+                                   tol_xy=0.45, tol_z=0.15, tol_yaw=0.75, tol_tilt=0.20)
 
 
 def test_wrap_angle():
@@ -332,8 +382,8 @@ def test_verifier_concurrent_callback_teardown_race():
     assert "/world/default/pose/info" in unsub_topics
 
 
-def test_verifier_drain_timeout_failure():
-    """Verify that if in-flight callbacks fail to drain within 0.5s, verifier exits with code 1."""
+def test_verifier_drain_timeout_failure(capsys):
+    """An in-tolerance pose is unverified if callbacks fail to drain."""
     from unittest.mock import patch
     mock_gz_node = MagicMock()
     callbacks = []
@@ -365,5 +415,8 @@ def test_verifier_drain_timeout_failure():
             gz_node=mock_gz_node
         )
         assert ret == 1
+    stdout, stderr = capsys.readouterr()
+    assert "[GAZEBO POSE OK]" not in stdout
+    assert "TEARDOWN_DRAIN_TIMEOUT" in stderr
 
 

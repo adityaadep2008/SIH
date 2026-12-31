@@ -99,6 +99,8 @@ The fleet completed two consecutive 20-task end-to-end benchmark runs (40 comple
 
 ## One-Time Build & Setup
 
+For moving collection back to the native Ubuntu desktop, see the [Ubuntu testing handoff](docs/UBUNTU_TESTING_HANDOFF.md).
+
 Place the SIH checkout in `~/amr_ws/src/SIH` and extract the separate warehouse companion as `~/amr_ws/src/warehouse_world_custom`. The default world is `worlds/small_warehouse/warehouse_clean.sdf` inside that companion. Keep its `models/` directory alongside `worlds/` and see [Warehouse assets and transfer](CURRENT_IMPLEMENTATION_GUIDE.md#warehouse-assets-and-transfer) for the standalone Gazebo command.
 
 Use Ubuntu 24.04 with ROS 2 Jazzy, Gazebo Harmonic, the ROS–Gazebo bridge, and the desired RMW package. Install the declared ROS dependencies with rosdep on a new machine, then build the two SIH packages:

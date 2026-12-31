@@ -8,6 +8,7 @@ import argparse
 import math
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -294,16 +295,12 @@ def verify_pose(robot_name, expected_x, expected_y, expected_yaw, expected_z=0.0
         with callback_cond:
             drained = callback_cond.wait_for(lambda: in_flight_callbacks == 0, timeout=1.5)
             if not drained:
-                teardown_err = (
-                    f"[GAZEBO POSE WARN: TEARDOWN_DRAIN_TIMEOUT] {robot_name}: "
+                pending_error_msgs.append(
+                    f"[GAZEBO POSE ERROR: TEARDOWN_DRAIN_TIMEOUT] {robot_name}: "
                     f"{in_flight_callbacks} callback(s) still in-flight after 1.5s."
                 )
-                if exit_code != 0:
-                    pending_error_msgs.append(teardown_err)
-                    pending_success_msg = None
-                    exit_code = 1
-                else:
-                    pending_error_msgs.append(teardown_err)
+                pending_success_msg = None
+                exit_code = 1
 
         # 4. Explicitly release node reference if created locally
         if created_gz_node:
@@ -326,7 +323,9 @@ def verify_pose(robot_name, expected_x, expected_y, expected_yaw, expected_z=0.0
     return exit_code
 
 
-def main():
+def main(argv=None):
+    if argv is None:
+        argv = sys.argv[1:]
     parser = argparse.ArgumentParser(description="Verify AMR Gazebo ground truth pose")
     parser.add_argument("--robot", type=str, required=True, help="Robot ID (e.g. robot_1)")
     parser.add_argument("--expected-x", type=float, required=True, help="Expected world X coordinate")
@@ -338,7 +337,35 @@ def main():
     parser.add_argument("--tol-z", type=float, default=0.15, help="Z position tolerance in meters (default: 0.15)")
     parser.add_argument("--tol-yaw", type=float, default=0.35, help="Yaw tolerance in radians (default: 0.35)")
     parser.add_argument("--tol-tilt", type=float, default=0.20, help="Max tilt (pitch/roll) in radians (default: 0.20)")
-    args = parser.parse_args()
+    parser.add_argument("--pose-worker", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+
+    if not args.pose_worker:
+        # Keep native Gazebo Transport teardown in a child. A worker can print a
+        # matching pose and then abort as its interpreter exits.
+        command = [sys.executable, __file__, "--pose-worker", *argv]
+        for attempt in (1, 2):
+            result = subprocess.run(command, capture_output=True, text=True, errors="replace")
+            aborted = result.returncode == -signal.SIGABRT
+            stdout = result.stdout
+            if result.returncode:
+                tag = "[GAZEBO POSE SAMPLE BEFORE ABORT]" if aborted else "[GAZEBO POSE UNCONFIRMED SAMPLE]"
+                stdout = stdout.replace("[GAZEBO POSE OK]", tag)
+            print(stdout, end="", flush=True)
+            print(result.stderr, end="", file=sys.stderr, flush=True)
+            if not aborted:
+                return 128 - result.returncode if result.returncode < 0 else result.returncode
+            if attempt == 1:
+                print(
+                    f"[GAZEBO POSE VERIFIER CRASH] {args.robot}: worker exited on SIGABRT. "
+                    "Retrying once with a fresh pose check.",
+                    file=sys.stderr, flush=True,
+                )
+        print(
+            f"[GAZEBO POSE VERIFIER CRASH] {args.robot}: retry also exited on SIGABRT.",
+            file=sys.stderr, flush=True,
+        )
+        return 128 + signal.SIGABRT
 
     return verify_pose(
         robot_name=args.robot,
